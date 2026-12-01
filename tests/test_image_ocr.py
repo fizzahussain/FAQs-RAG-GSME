@@ -27,6 +27,38 @@ def sample_image() -> bytes:
 
 
 class ImageOcrTests(unittest.TestCase):
+    def test_sparse_selectable_slide_keeps_text_separate_from_figure_ocr(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sparse-slide.pdf"
+            with pymupdf.open() as document:
+                page = document.new_page(width=720, height=480)
+                page.insert_text((40, 70), "Wafer probe", fontsize=24)
+                page.insert_text((40, 115), "Selectable note.", fontsize=14)
+                page.insert_image(pymupdf.Rect(260, 150, 650, 350), stream=sample_image())
+                document.save(path)
+            with patch("gsme_rag.parsing.pdf.ocr_image", return_value="LOT A17") as ocr:
+                parsed = parse_to_markdown(path, pdf_backend="native")
+            chunks = chunk_markdown(parsed.markdown, path.name).chunks
+            self.assertEqual(ocr.call_count, 1)
+            self.assertIn("Selectable note.", parsed.markdown)
+            self.assertIn("Image text (OCR): LOT A17", parsed.markdown)
+            self.assertTrue(any(not c.review_required and "Selectable note." in c.text for c in chunks))
+            self.assertTrue(any(c.review_required and "LOT A17" in c.text for c in chunks))
+
+    def test_stray_glyph_inside_raster_does_not_suppress_figure_ocr(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "stray-glyph.pdf"
+            with pymupdf.open() as document:
+                page = document.new_page(width=720, height=480)
+                page.insert_image(pymupdf.Rect(80, 110, 640, 390), stream=sample_image())
+                page.insert_text((200, 200), ")")
+                document.save(path)
+            with patch("gsme_rag.parsing.pdf.ocr_image", return_value="Bathtub curve in semiconductor reliability"):
+                parsed = parse_to_markdown(path, pdf_backend="native")
+            self.assertIn("Image text (OCR): Bathtub curve", parsed.markdown)
+            self.assertTrue(any(c.review_required and "Bathtub curve" in c.text
+                                for c in chunk_markdown(parsed.markdown, path.name).chunks))
+
     def test_image_ocr_is_inserted_after_figure_before_later_heading(self):
         markdown = (
             "<!-- page: 2 -->\n\nFigure 1. Raster evidence\n\n"

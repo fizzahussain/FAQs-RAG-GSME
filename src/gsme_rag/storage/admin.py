@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+from hashlib import sha256
 import html
 import base64
 import binascii
@@ -431,10 +432,16 @@ def create_admin_app(settings: Settings | None = None, store: EvidenceStore | No
             raise HTTPException(404, "Original unavailable")
         if path.suffix.lower() != ".pdf":
             raise HTTPException(415, "Page preview is available for PDF originals only")
-        if checksum(path) != source["source_sha256"]:
+        # Hash and render the same immutable byte snapshot. This also prevents
+        # Windows PDF preview from retaining a handle on the stored original.
+        try:
+            source_bytes = path.read_bytes()
+        except OSError:
+            raise HTTPException(404, "Original unavailable") from None
+        if sha256(source_bytes).hexdigest() != source["source_sha256"]:
             raise HTTPException(409, "Original file hash changed")
         try:
-            document = pymupdf.open(path)
+            document = pymupdf.open(stream=source_bytes, filetype="pdf")
         except (pymupdf.FileDataError, RuntimeError):
             raise HTTPException(422, "Original PDF cannot be rendered") from None
         with document as pdf:

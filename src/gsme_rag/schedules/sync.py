@@ -9,13 +9,21 @@ from uuid import UUID, uuid4, uuid5
 
 from gsme_rag.observability import emit
 from gsme_rag.parsing.schedules import SCHEDULE_COLUMNS
-from .muse import MuseWebsite, SOURCES, ScheduleSourceUnavailable, write_evidence
+from .muse import MuseWebsite, SOURCES, ScheduleSourceUnavailable, normalize_snapshot, write_evidence
 
 NAMESPACE = UUID("38c8086a-c8cc-459d-873f-d6d6ff4aa155")
 
 
 def enabled():
     return os.getenv("GSME_MUSE_SYNC_ENABLED", "no") == "yes"
+
+
+def sync_mode():
+    """External mode leaves all browser work to the scheduled collector."""
+    mode = os.getenv("GSME_MUSE_SYNC_MODE", "inline")
+    if mode not in {"inline", "external"}:
+        raise ValueError("GSME_MUSE_SYNC_MODE must be inline or external")
+    return mode
 
 
 class MuseScheduleSync:
@@ -48,6 +56,9 @@ class MuseScheduleSync:
         if (len(status) == len(wanted) and all(r["version_id"] and r["checked_at"]
                 and not r["last_error"] and (now-r["checked_at"]).total_seconds() <= age for r in status)):
             return status
+        if sync_mode() == "external":
+            # A read request must never start Chromium on the chat server.
+            raise ScheduleSourceUnavailable("Muse schedule has not been checked within the configured freshness window. The source collector must run before dates can be answered.")
         if any(r["last_error"] and r["last_attempt_at"] and now-r["last_attempt_at"] < timedelta(seconds=60) for r in status):
             raise ScheduleSourceUnavailable("Muse schedule refresh failed recently; retry after one minute. No older dates were returned.")
         self.refresh()
@@ -64,6 +75,50 @@ class MuseScheduleSync:
             return self.refresh()
 
     def refresh(self, *, accept_large_change=False):
+        if sync_mode() == "external":
+            raise ScheduleSourceUnavailable("Website fetching is assigned to the source collector")
+        try:
+            snapshots = [self.website.fetch(kind) for kind in ("full", "shared")]
+        except Exception as error:
+            self._record_failure(error)
+            raise ScheduleSourceUnavailable("Muse website fetch failed; no source version was published") from None
+        return self._commit(snapshots, accept_large_change=accept_large_change)
+
+    def refresh_from_evidence(self, evidence, checked_at):
+        """Validate a collector's raw widget payload against its rendered cells."""
+        if not isinstance(evidence, dict) or set(evidence) != set(SOURCES):
+            raise ScheduleSourceUnavailable("A complete Full and Shared source pair is required")
+        try:
+            snapshots = []
+            for kind in ("full", "shared"):
+                part = evidence[kind]
+                if not isinstance(part, dict) or set(part) != {"payload", "rendered_rows"}:
+                    raise ScheduleSourceUnavailable("Source collector evidence has an invalid shape")
+                visible = part["rendered_rows"]
+                if (not isinstance(visible, list) or len(visible) > 10000 or
+                        any(not isinstance(row, list) or len(row) != len(SCHEDULE_COLUMNS) or
+                            any(not isinstance(cell, str) or len(cell) > 3000 for cell in row)
+                            for row in visible)):
+                    raise ScheduleSourceUnavailable("Source collector rendered cells are invalid")
+                snapshots.append(normalize_snapshot(kind, part["payload"], visible, checked_at))
+        except Exception as error:
+            self._record_failure(error)
+            raise ScheduleSourceUnavailable("Muse collector evidence failed validation; no source version was published") from None
+        return self._commit(snapshots)
+
+    def _record_failure(self, error):
+        now = datetime.now(timezone.utc)
+        if str(error) in {"Muse schedules are refreshing; retry shortly",
+                          "Source check is older than the published schedule"}:
+            # An already-delivered request must not poison the current source.
+            return
+        with self.store.connect() as db:
+            self._init(db)
+            db.execute("UPDATE muse_schedule_sources SET last_attempt_at=%s,last_error=%s WHERE tenant_id=%s AND (last_attempt_at IS NULL OR last_attempt_at<=%s)",
+                       (now,type(error).__name__+": "+str(error)[:240],self.tenant,now))
+        emit("schedule.sync.failed", error_type=type(error).__name__)
+
+    def _commit(self, snapshots, *, accept_large_change=False):
         now = datetime.now(timezone.utc)
         try:
             with self.store.connect() as db:
@@ -72,7 +127,15 @@ class MuseScheduleSync:
                 if not locked:
                     raise ScheduleSourceUnavailable("Muse schedules are refreshing; retry shortly")
                 self._init(db)
-                snapshots = [self.website.fetch(kind) for kind in ("full","shared")]
+                if len(snapshots) != 2 or {s.kind for s in snapshots} != set(SOURCES):
+                    raise ScheduleSourceUnavailable("A complete Full and Shared source pair is required")
+                if any(s.checked_at > now + timedelta(minutes=5) or
+                       s.checked_at < now - timedelta(minutes=5) for s in snapshots):
+                    raise ScheduleSourceUnavailable("Source check timestamp is outside the five-minute window")
+                existing = db.execute("SELECT MAX(checked_at) AS latest FROM muse_schedule_sources WHERE tenant_id=%s",
+                                      (self.tenant,)).fetchone()["latest"]
+                if existing and any(s.checked_at <= existing for s in snapshots):
+                    raise ScheduleSourceUnavailable("Source check is older than the published schedule")
                 summaries = [self._publish(db, snapshot, now, accept_large_change) for snapshot in snapshots]
             emit("schedule.sync.completed", tenant_hash=sha256(self.tenant.encode()).hexdigest()[:12],
                  rows=sum(s["rows"] for s in summaries), changed=sum(s["changed"] for s in summaries))
@@ -80,12 +143,7 @@ class MuseScheduleSync:
         except Exception as error:
             # Preserve the last good snapshots but never label them current
             # after a failed mandatory refresh. No provider tokens enter logs.
-            if str(error) != "Muse schedules are refreshing; retry shortly":
-                with self.store.connect() as db:
-                    self._init(db)
-                    db.execute("UPDATE muse_schedule_sources SET last_attempt_at=%s,last_error=%s WHERE tenant_id=%s AND (last_attempt_at IS NULL OR last_attempt_at<=%s)",
-                               (now,type(error).__name__+": "+str(error)[:240],self.tenant,now))
-            emit("schedule.sync.failed", error_type=type(error).__name__)
+            self._record_failure(error)
             if isinstance(error, ScheduleSourceUnavailable):
                 raise
             raise ScheduleSourceUnavailable("Muse schedule publication failed; operator inspection required") from None

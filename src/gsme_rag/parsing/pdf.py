@@ -127,6 +127,44 @@ def _substantive_drawings(page) -> list[dict]:
     return output
 
 
+def _page_image_inventory(document: fitz.Document) -> tuple[dict[int, list[dict]], set[bytes]]:
+    """Identify repeated full-page artwork, while retaining page-specific figures.
+
+    A single scanned page is never classified as furniture. The same raster
+    must cover nearly a whole page and recur across a substantial share of the
+    document before it can be ignored by OCR and visual-gap detection.
+    """
+    inventory: dict[int, list[dict]] = {}
+    full_page_occurrences: Counter[bytes] = Counter()
+    pages_with_selectable_prose: Counter[bytes] = Counter()
+    for page_number, page in enumerate(document, start=1):
+        infos = page.get_image_info(xrefs=True)
+        inventory[page_number] = infos
+        signatures = {
+            info["digest"] for info in infos
+            if info.get("digest") and fitz.Rect(info["bbox"]).get_area() >= page.rect.get_area() * 0.9
+        }
+        full_page_occurrences.update(signatures)
+        if len(page.get_text().strip()) >= 80:
+            pages_with_selectable_prose.update(signatures)
+    # Repetition alone is not enough: a repeated scan can itself be the source.
+    # Decorative slide art has a substantial independent selectable text layer.
+    minimum_pages = max(8, int(len(document) * 0.25))
+    furniture = {digest for digest, count in full_page_occurrences.items()
+                 if count >= minimum_pages and pages_with_selectable_prose[digest] >= count * 0.6}
+    return inventory, furniture
+
+
+def _image_has_selectable_text(rect: fitz.Rect, lines: list[_Line]) -> bool:
+    """A few stray glyphs do not establish a usable image text layer."""
+    inside = [line.text for line in lines
+              if rect.contains(fitz.Point((line.x0 + line.x1) / 2,
+                                          (line.y0 + line.y1) / 2))]
+    content = " ".join(inside)
+    return (len(re.sub(r"\W", "", content)) >= 80
+            and len(re.findall(r"\w+", content)) >= 10)
+
+
 def _table_markdown(lines: list[_Line], page_width: float) -> tuple[str, list[ParseWarning]]:
     split_x = page_width * 0.33
     warnings: list[ParseWarning] = []
@@ -311,7 +349,10 @@ def _native_markdown(document: fitz.Document, lines: list[_Line],
     parts: list[str] = []
     warnings: list[ParseWarning] = []
     image_cache: dict[str, str] = {}
+    page_images, decorative_images = _page_image_inventory(document)
     for page_no, page in enumerate(document, start=1):
+        informative_images = [info for info in page_images[page_no]
+                              if info.get("digest") not in decorative_images]
         page_lines = [line for line in lines if line.page == page_no]
         # Presentation slides have page-local titles, often regular-weight text.
         # Never infer these from OCR. Portrait manuals retain chapter context.
@@ -375,7 +416,12 @@ def _native_markdown(document: fitz.Document, lines: list[_Line],
             )
             if not in_table:
                 entries.append((line.y0, line))
-        if len(" ".join(line.text for line in page_lines)) < 90 and page.get_images() and not accepted_tables:
+        whole_page_ocr = False
+        scanned_page = not page_lines and any(
+            fitz.Rect(info["bbox"]).get_area() >= page.rect.get_area() * 0.75
+            for info in informative_images
+        )
+        if scanned_page and not accepted_tables:
             recovered = ""
             if find_tesseract():
                 try:
@@ -398,6 +444,7 @@ def _native_markdown(document: fitz.Document, lines: list[_Line],
                 native_length = len(" ".join(line.text for line in page_lines))
                 if recovered.strip() and len(recovered) > native_length + (10 if native_length else 0):
                     entries = [(0, recovered)]  # avoid duplicate footer/text-layer lines
+                    whole_page_ocr = True
                     page_review_required = True
                     warnings.append(ParseWarning(
                         code="ocr_needs_review", message="OCR text may misread values or table cells; verify against the source image",
@@ -410,24 +457,23 @@ def _native_markdown(document: fitz.Document, lines: list[_Line],
                 ))
         elif any(
             rect.get_area() > page.rect.get_area() * 0.18
-            for image in page.get_images()
-            for rect in page.get_image_rects(image[0])
+            for info in informative_images
+            for rect in [fitz.Rect(info["bbox"])]
         ):
             warnings.append(ParseWarning(
                 code="figure_needs_review", message="A large image or chart may contain facts not present in extracted text",
                 location=f"page {page_no}",
             ))
         # OCR scanned figures separately from selectable prose
-        if len(" ".join(line.text for line in page_lines)) >= 90:
+        if not whole_page_ocr:
             image_count = 0
-            for info in page.get_image_info(xrefs=True):
+            for info in informative_images:
                 rect = fitz.Rect(info["bbox"])
                 if rect.get_area() < page.rect.get_area() * 0.08:
                     continue
                 if any(fitz.Rect(table.bbox).intersects(rect) for table in accepted_tables):
                     continue
-                if any(rect.contains(fitz.Point((line.x0 + line.x1) / 2, (line.y0 + line.y1) / 2))
-                       for line in page_lines):
+                if _image_has_selectable_text(rect, page_lines):
                     continue  # existing selectable layer already represents this region
                 if image_count >= 6:
                     warnings.append(ParseWarning(
@@ -460,7 +506,7 @@ def _native_markdown(document: fitz.Document, lines: list[_Line],
                         code="figure_needs_review", message="Raster figure has no readable OCR text; inspect the source image",
                         location=f"page {page_no}",
                     ))
-        if not page_lines and not page.get_images() and page.get_drawings():
+        if not page_lines and not informative_images and page.get_drawings():
             warnings.append(ParseWarning(
                 code="vector_content_needs_review",
                 message="Page contains drawn content but no extracted text",
@@ -472,7 +518,7 @@ def _native_markdown(document: fitz.Document, lines: list[_Line],
                 message="Drawn graphics may contain relationships missing from extracted text",
                 location=f"page {page_no}",
             ))
-        image_regions = [fitz.Rect(info["bbox"]) for info in page.get_image_info(xrefs=True)
+        image_regions = [fitz.Rect(info["bbox"]) for info in informative_images
                          if fitz.Rect(info["bbox"]).get_area() >= page.rect.get_area() * .08]
         vector_regions = []
         for drawing in page.get_drawings():
@@ -486,11 +532,24 @@ def _native_markdown(document: fitz.Document, lines: list[_Line],
                              for line in page_lines)
         chart_text = (percent_labels >= 2
                       and any(re.search(r"\bFigure\s+\d+", line.text, re.I) for line in page_lines)
-                      and bool(vector_regions or len(page.get_images()) >= 3))
+                      and bool(vector_regions or len(informative_images) >= 3))
         if chart_text:
             # Chart labels alone cannot explain their visual relationships
             page_review_required = True
         visual_missing = bool(image_regions or vector_regions or chart_text)
+        # A slide containing only a title and short labels does not explain a
+        # diagram's arrows or relationships. Hold those labels with the visual
+        # evidence; ordinary prose beside a figure remains independently usable.
+        selectable_text = " ".join(line.text for line in page_lines)
+        # A short, punctuated sentence can stand on its own even when a nearby
+        # figure cannot. Labels and titles without such a sentence do not
+        # establish the figure's relationships (e.g. manufacturing slide 185).
+        independent_prose = any(line.text.strip().endswith((".", "!", "?")) for line in page_lines)
+        visual_label_only = (visual_missing and not independent_prose
+                             and len(re.findall(r"[^\W_]", selectable_text, re.UNICODE)) < 160
+                             and len(re.findall(r"\b\w+\b", selectable_text)) < 20)
+        if visual_label_only:
+            page_review_required = True
         if visual_missing:
             warnings.append(ParseWarning(
                 code="visual_evidence_missing",
@@ -501,7 +560,8 @@ def _native_markdown(document: fitz.Document, lines: list[_Line],
         if slide:
             parts.append("<!-- page-context: isolated -->")
         if page_review_required:
-            parts.append("<!-- review-required: ocr-or-table -->")
+            parts.append("<!-- review-required: visual-labels -->" if visual_label_only
+                         else "<!-- review-required: ocr-or-table -->")
         prose: list[_Line] = []
         prose_review = False
         def flush_prose() -> None:
@@ -770,6 +830,7 @@ def _supplement_image_ocr(document: fitz.Document, converted: ParsedDocument,
     conflicts: dict[int, list[tuple[str, str]]] = {}
     visual_gap_pages: set[int] = set()
     image_cache: dict[str, str] = {}
+    page_images, decorative_images = _page_image_inventory(document)
     converted.markdown, restored_pages = _restore_numbered_section_headings(converted.markdown, lines)
     for page_number in restored_pages:
         converted.warnings.append(ParseWarning(
@@ -779,12 +840,13 @@ def _supplement_image_ocr(document: fitz.Document, converted: ParsedDocument,
         ))
     for page_number, page in enumerate(document, start=1):
         image_count = 0
-        for info in page.get_image_info(xrefs=True):
+        for info in page_images[page_number]:
+            if info.get("digest") in decorative_images:
+                continue
             rect = fitz.Rect(info["bbox"])
             if rect.get_area() < page.rect.get_area() * 0.08:
                 continue
-            if any(rect.contains(fitz.Point((line.x0 + line.x1) / 2, (line.y0 + line.y1) / 2))
-                   for line in lines if line.page == page_number):
+            if _image_has_selectable_text(rect, [line for line in lines if line.page == page_number]):
                 continue
             if image_count >= 6:
                 converted.warnings.append(ParseWarning(

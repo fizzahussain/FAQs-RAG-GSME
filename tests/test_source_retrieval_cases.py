@@ -10,11 +10,27 @@ from docx import Document
 import pymupdf as fitz
 
 from gsme_rag.parsing.pdf import _substantive_drawings
-from tools.audit_sources import audit
+from tools.audit_sources import audit, evidence_dir
 from tools.evaluate_gsme_sources import inspect_cases, load_audit
 
 
 class SourceCaseTests(TestCase):
+    def test_same_named_originals_get_distinct_audit_directories(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            first, second = root / "one" / "source.docx", root / "two" / "source.docx"
+            first.parent.mkdir(); second.parent.mkdir()
+            for path, value in ((first, "First source"), (second, "Second source")):
+                document = Document()
+                document.add_paragraph(value)
+                document.save(path)
+            self.assertNotEqual(evidence_dir(first, root / "audit"),
+                                evidence_dir(second, root / "audit"))
+            for path in (first, second):
+                audit(path, evidence_dir(path, root / "audit"))
+            self.assertNotEqual(load_audit(first, root / "audit")[0].metadata.content_sha256,
+                                load_audit(second, root / "audit")[0].metadata.content_sha256)
+
     def test_evaluation_scope_keeps_approved_comparison_context_without_widening_sources(self):
         from tools.evaluate_answer_increment import AuthorizedStore
         store = Mock()

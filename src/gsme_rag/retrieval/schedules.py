@@ -88,8 +88,11 @@ def _correct_schedule_kind_typos(text: str) -> tuple[str, list[str]]:
     tokens = list(re.finditer(r"(?<![A-Za-z0-9])[A-Za-z]+(?:-[A-Za-z]+)*(?![A-Za-z0-9])", text))
     replacements: list[tuple[int, int, str, str]] = []
     explicit = {"feuel": "full", "feul": "full", "shraed": "shared", "btoh": "both"}
+    # Keep real words that could be meaningful elsewhere ambiguous. "share"
+    # and "shard" are resolved by the same one-edit rule as other schedule
+    # kinds when the surrounding query is clearly a schedule lookup.
     ambiguous = {"pull", "fuel", "fill", "fall", "dull", "bull", "null", "fully",
-                 "shard", "share", "shares", "spared", "bath", "moth", "boat"}
+                 "shares", "spared", "bath", "moth", "boat"}
     quoted = [(m.start(), m.end()) for m in re.finditer(r'''["'][^"']*["']''', text)]
     schedule_context = bool(re.search(r"\b(?:schedules?|tapeouts?|runs?|shuttles?)\b", text, re.I))
     for index, match in enumerate(tokens):

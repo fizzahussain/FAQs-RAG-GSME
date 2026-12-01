@@ -72,6 +72,7 @@ class AutomaticAcceptanceTests(TestCase):
             policy_basis="automatic_clean_text_v1"))
         self.assertFalse(clean_text_eligible("A paragraph with uncertain OCR.", "paragraph", True))
         self.assertFalse(clean_text_eligible("An ordinary paragraph with a damaged glyph \ufffd.", "paragraph", False))
+        self.assertFalse(clean_text_eligible(")\n\n)", "section", False))
         self.assertTrue(clean_text_eligible("Find [here](<https://example.invalid/?lot=A17>).", "question_answer", False))
         for text, kind, review, status, warnings in [
             ("OCR LOT A17", "section", True, "pending", []),

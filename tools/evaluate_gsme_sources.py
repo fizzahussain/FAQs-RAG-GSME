@@ -46,7 +46,10 @@ def source_text(path, page=None):
 
 
 def load_audit(path, audit_root):
-    directory = audit_root / (path.stem + "_" + path.suffix[1:])
+    # New audits are source-hash scoped: stored originals can share a filename.
+    directory = audit_root / f"{path.stem}_{path.suffix[1:]}_{checksum(path)[:12]}"
+    if not directory.is_dir():
+        directory = audit_root / (path.stem + "_" + path.suffix[1:])
     raw = json.loads((directory / "evidence.json").read_text(encoding="utf-8"))
     metadata = DocumentMetadata(**raw["metadata"])
     if metadata.content_sha256 != checksum(path) or metadata.parser_version != PARSER_VERSION:

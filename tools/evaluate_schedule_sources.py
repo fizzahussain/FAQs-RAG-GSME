@@ -127,7 +127,10 @@ def main():
     report = {"version": __version__, "as_of": args.as_of.isoformat(), "external_calls": 0,
               "csv_workbook_exact_values_match": True, "sources": submitted, "cases": []}
     token = "synthetic-local-schedule-acceptance-token"
-    with patch.dict(os.environ, {"GSME_REVIEW_AUTH_TOKEN": token}), patch("gsme_rag.storage.admin._provider") as provider:
+    # This acceptance test compares the supplied CSV/XLSX snapshots. It must
+    # not invoke the separately tested live Muse synchronizer while doing so.
+    with patch.dict(os.environ, {"GSME_REVIEW_AUTH_TOKEN": token,
+                               "GSME_MUSE_SYNC_ENABLED": "no"}), patch("gsme_rag.storage.admin._provider") as provider:
         with TestClient(create_admin_app(settings, store), base_url="http://127.0.0.1:8010", client=("127.0.0.1", 1234)) as client:
             headers = {"X-GSME-Token": token}
             for source_label in ("csv", "workbook"):

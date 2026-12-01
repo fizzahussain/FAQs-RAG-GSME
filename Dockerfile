@@ -9,8 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY pyproject.toml README.md ./
 COPY src ./src
-RUN pip install --no-cache-dir ".[storage,hosted,websync]" \
-    && playwright install --with-deps chromium
+RUN pip install --no-cache-dir ".[storage,hosted]"
 
 EXPOSE 10000
 CMD ["python", "-m", "gsme_rag.hosted.deploy"]

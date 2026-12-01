@@ -8,7 +8,9 @@ from dataclasses import dataclass
 from contextlib import contextmanager, asynccontextmanager, ExitStack
 from concurrent.futures import ThreadPoolExecutor
 import asyncio
+from datetime import datetime, timezone
 from hashlib import sha256
+import json
 import os
 import math
 from pathlib import Path
@@ -51,7 +53,8 @@ from .calendar_provider import GoogleCalendar, CalendarUnavailable
 from .company_api import company_router
 from .roles import CompanyRoles
 from gsme_rag.schedules.muse import ScheduleSourceUnavailable
-from gsme_rag.schedules.sync import MuseScheduleSync, enabled as muse_sync_enabled
+from gsme_rag.schedules.sync import MuseScheduleSync, enabled as muse_sync_enabled, sync_mode
+from gsme_rag.schedules.transport import verify as verify_source_evidence
 
 
 UPLOAD_ERROR_MESSAGES = {
@@ -184,6 +187,8 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
     auth = supabase_auth or SupabaseAuth()
     calendar_provider = calendar_provider or GoogleCalendar()
     company_roles = CompanyRoles(store, hosted.tenant)
+    if muse_sync_enabled() and sync_mode() == "external" and len(os.getenv("GSME_MUSE_SYNC_SECRET", "")) < 32:
+        raise ValueError("External Muse source sync requires a 32-character GSME_MUSE_SYNC_SECRET")
     verifier = verifier or (auth.principal if auth.enabled else
                            lambda token: google_principal(token, hosted.google_client_id, hosted.workspace_domains))
 
@@ -251,7 +256,8 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
                     emit("schedule.sync.background_failed", error_type=type(error).__name__)
                 if worker_stop.wait(60):
                     break
-        muse_thread = Thread(target=sync_public_schedules,name="muse-schedule-sync",daemon=True) if muse_sync_enabled() and schema_ready else None
+        muse_thread = (Thread(target=sync_public_schedules,name="muse-schedule-sync",daemon=True)
+                       if muse_sync_enabled() and sync_mode() == "inline" and schema_ready else None)
         if muse_thread:
             muse_thread.start()
         try:
@@ -266,7 +272,11 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
 
     app = FastAPI(title="GSME Muse", version=__version__, docs_url=None, redoc_url=None, openapi_url=None,
                   lifespan=lifespan)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlsplit(hosted.origin).hostname])
+    allowed_hosts = {urlsplit(hosted.origin).hostname}
+    internal_host = os.getenv("GSME_MUSE_INTERNAL_HOST") or urlsplit(os.getenv("GSME_MUSE_INGEST_URL", "")).hostname
+    if internal_host:
+        allowed_hosts.add(internal_host)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=sorted(allowed_hosts))
     web = Path(__file__).with_name("web")
     app.mount("/assets", StaticFiles(directory=web), name="assets")
     chat_slots, upload_slots = BoundedSemaphore(2), BoundedSemaphore(4)
@@ -409,6 +419,28 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
         return JSONResponse({"detail": str(error)}, status_code=503)
 
     app.include_router(company_router(store, hosted.tenant, identity, calendar_provider, auth, rate))
+
+    @app.post("/internal/muse/schedules", include_in_schema=False)
+    async def publish_collected_schedules(request: Request):
+        if not muse_sync_enabled() or sync_mode() != "external":
+            raise HTTPException(404, "External source collection is disabled")
+        if int(request.headers.get("content-length", "0") or "0") > 2_000_000:
+            raise HTTPException(413, "Schedule evidence exceeds the size limit")
+        body = await request.body()
+        if len(body) > 2_000_000:
+            raise HTTPException(413, "Schedule evidence exceeds the size limit")
+        timestamp = request.headers.get("x-gsme-source-timestamp", "")
+        if not verify_source_evidence(os.getenv("GSME_MUSE_SYNC_SECRET", ""), timestamp,
+                                      request.headers.get("x-gsme-source-signature", ""), body):
+            raise HTTPException(401, "Collector signature invalid or expired")
+        try:
+            evidence = json.loads(body)
+            checked_at = datetime.fromtimestamp(int(timestamp), timezone.utc)
+        except (ValueError, TypeError, UnicodeError):
+            raise HTTPException(422, "Collector evidence is not valid JSON") from None
+        summaries = await asyncio.to_thread(MuseScheduleSync(store, hosted.tenant, settings.data_dir)
+                                            .refresh_from_evidence, evidence, checked_at)
+        return {"sources": summaries}
 
     @app.get("/")
     def home():

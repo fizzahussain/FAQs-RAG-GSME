@@ -3,6 +3,7 @@ services:
     name: gsme-muse
     runtime: docker
     branch: dev
+    region: oregon
     # Uses the Dockerfile CMD: python -m gsme_rag.hosted.deploy
     plan: starter
     healthCheckPath: /health/ready
@@ -21,11 +22,60 @@ services:
         sync: false
       - key: COHERE_API_KEY
         sync: false
+      - key: GSME_HOSTED_TENANT
+        sync: false
+      - key: GSME_HOSTED_ORIGIN
+        sync: false
       - key: GSME_HOSTED_ADMIN_ENABLED
+        sync: false
+      - key: GSME_GUEST_UPLOADS_ENABLED
         value: "no"
+      - key: GSME_SUPABASE_URL
+        sync: false
+      - key: GSME_SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: GSME_COMPANY_ADMIN_SUBJECTS
+        sync: false
+      - key: GSME_CALENDAR_CLIENT_ID
+        sync: false
+      - key: GSME_CALENDAR_CLIENT_SECRET
+        sync: false
+      - key: GSME_CALENDAR_REFRESH_TOKEN
+        sync: false
       - key: GSME_MUSE_SYNC_ENABLED
         value: "yes"
+      - key: GSME_MUSE_SYNC_MODE
+        value: "external"
       - key: GSME_MUSE_MAX_AGE_SECONDS
-        value: "900"
+        value: "7200"
+      - key: GSME_MUSE_INTERNAL_HOST
+        fromService:
+          type: web
+          name: gsme-muse
+          property: host
+      - fromGroup: gsme-source-transport
       - key: GSME_REVIEW_AUTH_TOKEN
+        generateValue: true
+      - key: GSME_AUTHORIZED_REVIEWERS
+        sync: false
+  - type: cron
+    name: gsme-muse-schedule-collector
+    runtime: docker
+    branch: dev
+    region: oregon
+    plan: 1c-2g
+    dockerfilePath: ./Dockerfile.schedule
+    schedule: "0 * * * *"
+    envVars:
+      - key: GSME_MUSE_BACKEND_HOSTPORT
+        fromService:
+          type: web
+          name: gsme-muse
+          property: hostport
+      - fromGroup: gsme-source-transport
+
+envVarGroups:
+  - name: gsme-source-transport
+    envVars:
+      - key: GSME_MUSE_SYNC_SECRET
         generateValue: true

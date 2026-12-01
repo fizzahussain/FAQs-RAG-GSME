@@ -38,6 +38,8 @@ class SchedulePlanningTests(TestCase):
                                    ("Show feuel 180nm schedules", "full"),
                                    ("Show F-U-L schedules", "full"),
                                    ("Show F-U-L-L schedules", "full"),
+                                   ("Show share schedules", "shared"),
+                                   ("Show shard schedules", "shared"),
                                    ("Show shraed schedules", "shared"),
                                    ("Show btoh schedules", "both")):
             planned, _, errors = self.plan(question)

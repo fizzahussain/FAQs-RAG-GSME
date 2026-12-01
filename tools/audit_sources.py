@@ -64,6 +64,11 @@ def audit(source: Path, output: Path, pages: list[int] | None = None,
             "seconds": round(time.perf_counter() - started, 3)}
 
 
+def evidence_dir(source: Path, output: Path) -> Path:
+    """Keep same-named stored originals in separate source-hash directories."""
+    return output / f"{source.stem}_{source.suffix[1:]}_{checksum(source)[:12]}"
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("sources", type=Path, nargs="+")
@@ -76,7 +81,9 @@ def main():
     summaries = []
     for source in args.sources:
         try:
-            summary = audit(source, args.output / (source.stem + "_" + source.suffix[1:]), args.render_pages, args.parse_pages)
+            # Ingested originals often share the name "source.pdf". The source
+            # hash keeps their independent evidence directories from colliding.
+            summary = audit(source, evidence_dir(source, args.output), args.render_pages, args.parse_pages)
         except (ValueError, OSError) as error:
             summary = {"file": source.name, "error": str(error)}
         summaries.append(summary)

@@ -17,6 +17,19 @@ SOURCES = {kind: f"https://www.musesemi.com/{kind}-block-tapeout-schedule" for k
 WIDGET_HOST = "us-east1-mkp-sheets-table.cloudfunctions.net"
 
 
+def _operator_proposal(kind: str, source_row_number: int, row: dict) -> dict | None:
+    """Keep a user-supplied date correction separate from Muse's source values."""
+    if (kind == "full" and source_row_number in {6, 7}
+            and row.get("Tech (nm)") == "22"
+            and row.get("Flavor") in {"ULP", "ULL"}
+            and row.get("Tapeout") == "12/02/2026"
+            and row.get("Est. Ship") == "03/17/0206"):
+        return {"field": "estimated_ship_date", "value": "03/17/2027",
+                "status": "operator_proposed_unverified",
+                "reason": "User proposed year 2027; Muse's published value is still 0206"}
+    return None
+
+
 class ScheduleSourceUnavailable(RuntimeError):
     pass
 
@@ -30,6 +43,7 @@ class ScheduleSnapshot:
     raw: bytes
     csv_bytes: bytes
     quarantined: list[dict] = field(default_factory=list)
+    rendered_rows: list[list[str]] = field(default_factory=list)
 
 
 def normalize_snapshot(kind, payload, visible_rows, checked_at=None):
@@ -49,7 +63,11 @@ def normalize_snapshot(kind, payload, visible_rows, checked_at=None):
         try:
             record = _record(normalized, index)
         except ValueError as error:
-            quarantined.append({"source_row_number":index,"original":item,"reason":str(error)})
+            held = {"source_row_number":index,"original":item,"reason":str(error)}
+            proposal = _operator_proposal(kind, index, item)
+            if proposal:
+                held["proposed_correction"] = proposal
+            quarantined.append(held)
             continue
         identity = tuple(str(record[k]) for k in SCHEDULE_COLUMNS)
         if identity in seen:
@@ -68,7 +86,8 @@ def normalize_snapshot(kind, payload, visible_rows, checked_at=None):
     # published as trusted records; their source row numbers still match it.
     writer.writerows(values)
     return ScheduleSnapshot(kind, SOURCES[kind], checked_at or datetime.now(timezone.utc), rows,
-                            json.dumps(payload, sort_keys=True, ensure_ascii=False).encode(), output.getvalue().encode(),quarantined)
+                            json.dumps(payload, sort_keys=True, ensure_ascii=False).encode(), output.getvalue().encode(),
+                            quarantined, visible_rows)
 
 
 class MuseWebsite:

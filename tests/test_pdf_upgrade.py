@@ -20,6 +20,51 @@ from gsme_rag.parsing.schedules import resolve_schedule_kind
 
 
 class PdfUpgradeTests(unittest.TestCase):
+    def test_diagram_labels_without_prose_remain_review_marked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "diagram-labels.pdf"
+            picture = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 32, 32), False)
+            picture.clear_with(100)
+            with pymupdf.open() as pdf:
+                page = pdf.new_page(width=600, height=400)
+                page.insert_text((40, 60), "Thermal analysis")
+                page.insert_text((40, 90), "Low impedance short circuit. Reference: gsme.com")
+                page.insert_image(pymupdf.Rect(180, 120, 540, 350), stream=picture.tobytes("png"))
+                pdf.save(path)
+            with patch("gsme_rag.parsing.pdf.ocr_image", return_value=""):
+                parsed = parse_to_markdown(path, pdf_backend="native")
+            chunks = chunk_markdown(parsed.markdown, path.name).chunks
+            self.assertTrue(any("Low impedance short circuit" in chunk.text for chunk in chunks))
+            self.assertTrue(all(chunk.review_required for chunk in chunks
+                                if "Low impedance short circuit" in chunk.text))
+
+    def test_repeated_full_page_slide_art_is_not_a_visual_gap(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "slide-background.pdf"
+            background = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 32, 32), False)
+            background.clear_with(240)
+            figure = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 32, 32), False)
+            figure.clear_with(80)
+            with pymupdf.open() as pdf:
+                for number in range(1, 9):
+                    page = pdf.new_page(width=600, height=400)
+                    page.insert_image(page.rect, stream=background.tobytes("png"), overlay=False)
+                    page.insert_text((50, 70), f"Process stage {number}", fontsize=22)
+                    page.insert_text((50, 115), "Selectable process text explains the technical step and its operating conditions in detail.")
+                    page.insert_text((50, 135), "This second sentence makes the slide text longer than the sparse OCR threshold.")
+                    if number == 2:
+                        page.insert_image(pymupdf.Rect(350, 170, 550, 350),
+                                          stream=figure.tobytes("png"))
+                pdf.save(path)
+            with patch("gsme_rag.parsing.pdf.ocr_image", return_value=""):
+                parsed = parse_to_markdown(path, pdf_backend="native")
+            visual_pages = [warning.location for warning in parsed.warnings
+                            if warning.code == "visual_evidence_missing"]
+            self.assertEqual(visual_pages, ["page 2"])
+            self.assertNotIn("Visual evidence on page 1", parsed.markdown)
+            self.assertIn("Visual evidence on page 2", parsed.markdown)
+            self.assertNotIn("Visual evidence on page 8", parsed.markdown)
+
     def test_regular_weight_slide_title_and_page_context_do_not_leak(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "slides.pdf"

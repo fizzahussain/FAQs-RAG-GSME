@@ -35,6 +35,11 @@ def clean_text_eligible(text, chunk_type, review_required, evidence_status="pend
             or chunk_warning_codes(warning_codes, chunk_type, review_required) or missing_link_reference(text)
             or chunk_type not in allowed_types or not text.strip()):
         return False
+    # Broken PDF text layers can yield punctuation alone (for example, ") )")
+    # even when the page's real information is in an image. Such text is not
+    # evidence merely because it has a page number and a section chunk type.
+    if not re.search(r"[^\W_]", text, re.UNICODE):
+        return False
     # Query parameters are not equations. Keep the evidence itself unchanged.
     prose = mask_acronym_expansions(re.sub(r"https?://[^\s<>]+", "", text))
     return not re.search(

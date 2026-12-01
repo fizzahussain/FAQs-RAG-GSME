@@ -2,6 +2,28 @@
 
 Local-first, source-grounded FAQ, manufacturing-document and tapeout-schedule assistant.
 
+## Company release priorities (0.20.0)
+
+The product combines source-cited FAQ/technical-document answers with exact tapeout records. Technical evidence retains source hashes, page attribution, version identity and review state. These are the focus rather than adding more frameworks or promising an answer without supporting evidence.
+
+| Phase | Decision and release gate |
+| --- | --- |
+| 1: Hosting and access foundations | Full-service container, migrations, dependency readiness, persistent artifact disk, managed-Qdrant authentication and optional protected hosted admin are implemented. A real hosting deployment, company identity configuration and backup restoration still need operator verification. |
+| 2: Evidence visibility | Admin page inventory distinguishes accepted/held/excluded evidence, explicit source-verification records, OCR-related warnings, missing page attribution and unavailable artifacts. Counts are not a completeness score. Source-review work and OCR execution instrumentation remain separate. |
+| 3: Repeatable quality checks | CI runs unit and isolated PostgreSQL/Qdrant integration tests without provider secrets. Existing evaluation measures recall, rank, MRR, NDCG and latency. Relevance calibration still requires a reviewed tuning/held-out benchmark and a separately bounded live run. |
+| Next: User feedback and inspection | Add answer feedback/failure dashboard, citation-region highlighting and schedule freshness/update comparisons. Extend query handling only against demonstrated failures. |
+
+Feature decisions across the candidate lists:
+
+- Keep PDF/Office/CSV/image ingestion, selective OCR, layout/table/font diagnostics, held visual evidence, page-aware structural chunking, optional semantic boundaries, conditional overlap, hashes and metadata. Benchmark chunking before changing defaults. Do not equate extraction with verified formulas or chart mappings.
+- Keep dense + BM25 retrieval, reranking, top-K, selected-document/user scope, bounded context expansion/compression, citations, streaming and provider timeouts. Evaluate weighted fusion, more complex query rewriting and fast/advanced routes before adding their cost or complexity. Spelling assistance must never silently change technical identifiers, numbers or negation.
+- Keep persistent document/chat history, explicit replacement/publication, unchanged-vector reuse and follow-ups. Changed documents are still reparsed; page-diff parsing and rolling conversation summaries are not implemented. Conversation search/export and collections are useful later when usage justifies them.
+- Keep current Cohere search embeddings/Qdrant, PostgreSQL relational authority, optional Gemini answers and local Ollama recovery. Nomic is optional for semantic boundaries only. Fully local search needs a separate compatible index and evaluation. MiniLM, pgvector, Chroma, LCEL, Gradio, a new ORM or migration framework are not required replacements.
+- Keep public FAQs separate from owner-only uploads and company identity; use Google Workspace when its configuration is available. Browser sessions are not employee identities. Hosted operator authentication is separate from user document access. Do not add a second password-registration system merely to match a technology checklist.
+- Prioritize tests, monitoring, retention/backups and measured groundedness. Do not display relevance as a confidence percentage. Voice/Whisper, multilingual retrieval, model fine-tuning, graph/agentic RAG, MLflow and general calculators are optional future requirements, not essential release dependencies.
+
+This release adds deployment/coverage/CI foundations and bounded document/schedule follow-ups. It does not constitute a completed production rollout or a newly measured provider-quality benchmark.
+
 ## Start locally (Windows PowerShell)
 
 Use Python 3.11+ and Docker Desktop with Linux containers. From this directory:
@@ -30,6 +52,7 @@ Open **http://127.0.0.1:8010/admin** after starting the operator console. Connec
 
 - **Documents:** find a source by name, add a file, or click **Update** to preserve its logical identity. Version history and IDs are tucked away. Shared publication always needs explicit confirmation.
 - **Source review:** starts with **Needs review**, not every accepted/excluded chunk. Filter by source page, compare the original PDF/image beside the text, select the displayed page/table passages and record one checked-source note for the group. A page shortcut selects only displayed pending passages, skips missing-link answers, and never approves unseen records.
+- **Document coverage & extraction gaps:** inventories the entire version rather than only the current review page. It checks source/artifact hashes and lists pages with evidence, held passages, source-verification records and recorded warnings. Blank/decorative/missed pages are not automatically classified as failures; open their originals. OCR indicators are not a complete execution log. An explicit 5,000-page display bound applies.
 - **Jobs & logs:** see recent parsing/indexing work, stored failure reasons and enrolled automatic retry times. Open a job's document without copying IDs. Failed local parsing can be retried separately; no embedding is authorized by refreshing jobs or retrying local parsing.
 - **Test search:** inspect retrieved evidence and before/after reranking positions. Real provider requests still need explicit content permission; **Local demo** is clearly marked as synthetic.
 - **Schedules:** inspect exact rows in a readable table, with the raw response available for provenance.
@@ -42,14 +65,21 @@ Open **http://127.0.0.1:8010/admin** after starting the operator console. Connec
 
 **Tapeout schedules** uses exact PostgreSQL records: Full/Shared kind, technology, exact flavor, milestone dates and calendar filters. No LLM invents a tapeout date. These are imported source snapshots, not live booking availability.
 
+Document-chat follow-ups use at most three recent user questions (800 characters each) from the same owned chat and document scope. For example, ask `What is a fabless company?`, then `How is it different from an IDM?`. Topic context is appended locally to the question; there is no separate rewriting-model call. Previous generated answers are not reused as evidence. Each follow-up runs fresh retrieval, reranking and cited generation; expand **Question used for search** to inspect the context. Failed replies, changed source access, scope switches and incomplete topic chains require a standalone question. New standalone questions start a new topic; **New chat** resets conversation context.
+
+Schedule mode keeps the last successful lookup's typed filters in the current browser tab. Start with `Show full schedules`, then refine with `Only 180nm`, `What about Shared?`, `And with flavor MS RF G`, or `After 2026-12-01`. A new date constraint replaces the previous date window; other filters remain visible under **Refined search**. `All technologies`, `All flavors`, `All dates` and `All statuses` clear individual filters. A standalone request such as `Show shared schedules` starts fresh. **Clear schedule filters**, **New chat**, account changes and page reloads clear the context. Clarifications do not replace it. Every lookup queries currently accessible source versions again; no previous rows or access rights are carried forward and no LLM is called. Schedule follow-ups are not saved in document-chat history.
+
 Example schedule questions:
 
 - `Show both schedules`
+- `Show shared 180nm schedules with flavor MS RF G`
 - `Show shared 28nm schedules flavor "HPC+ RF" between 2026-11-01 and 2026-12-31`
 - `Show shared final deadlines before 2026-11-01`
 - `Next 3 full tapeout dates`
 
 Relative dates depend on the displayed as-of date and timezone (default Asia/Karachi). Select one milestone per date lookup. Conflicting or unsupported constraints request clarification.
+Flavor names can be unquoted; quotes delimit names that contain filter keywords. Flavor matching remains exact and case-insensitive.
+Schedule mode also accepts lookup wording such as `When is the next Shared Block run?`, `List the next three full shuttles`, and `Show shared runs for the 180-nanometre process`. Nearest/soonest/earliest use the next-date rule. This is bounded local parsing; unsupported constraints request clarification, and document chat does not automatically switch modes.
 
 ## Ingest and update documents
 
@@ -110,10 +140,226 @@ Live evaluations need explicit source approval, a bounded request budget and ava
 
 ## Security and demo limits
 
-The operator console is loopback-only and token-authenticated. Keep it, PostgreSQL and Qdrant off the public internet. Hosted source authorization is checked before candidate retrieval, provider transmission and source opening. Office archive expansion is bounded before format parsing.
+The standalone operator console remains loopback-only and token-authenticated. The managed deployment can explicitly enable a separate HTTPS operator gate; keep database services private. Hosted source authorization is checked before candidate retrieval, provider transmission and source opening. Office archive expansion is bounded before format parsing.
 
 Public FAQs are intentionally guest-accessible. Browser uploads are owner-only through an opaque seven-day session, not a verified company identity. Clearing cookies loses access; it does not automatically erase server files. Google Workspace sign-in requires real company OAuth configuration.
 
-For company hosting, configure HTTPS, persistent storage, backups/restores, retention, service monitoring, provider capacity and the intended access policy. The existing Dockerfile/Render descriptor launches the **legacy parsing preview**; it is not a production deployment of the hosted chatbot.
+## Managed deployment / Render
 
-Never commit real secrets, company originals, vectors or evaluation extracts. Do not delete `data/` or Docker volumes as repository cleanup. See CHANGELOG.md and the generated Word handover for current verification results and remaining limitations.
+The Dockerfile now installs storage/hosted dependencies and local Tesseract, and starts `python -m gsme_rag.hosted.deploy`. The optional heavy Docling backend is not installed in this base image. The managed entry point runs additive migrations before serving and binds `0.0.0.0:$PORT` (default 10000). One worker shares the app's bounded background processing; this is not a horizontally scaled queue deployment.
+
+For a Python-runtime deployment, build with `pip install ".[storage,hosted]"` and start with `python -m gsme_rag.hosted.deploy`; install Tesseract separately. The Docker runtime provides it already.
+
+`render.yaml` describes a paid web service with a persistent disk at `/var/data`; it does not create an account, provision PostgreSQL/Qdrant or copy local data. Review its plan/storage before deploying. Supply `GSME_DATABASE_URL`, `GSME_QDRANT_URL`, optional `GSME_QDRANT_API_KEY` (HTTPS required), provider keys and each appropriate content permission. Use `GSME_DATA_DIR=/var/data/gsme`. Keep environment secrets in Render, not the repository. Set `GSME_HOSTED_ORIGIN` to the HTTPS site URL; if unset, Render's `RENDER_EXTERNAL_URL` is used. The hosted tenant and the workspace selected in the operator console must match.
+
+- Chatbot: `/`; liveness: `/health/live`; dependency/schema/artifact-write readiness: `/health/ready`. These health probes never call an AI provider or report a searchable-library/answer-quality guarantee.
+- Hosted administration is OFF by default. Set `GSME_HOSTED_ADMIN_ENABLED=yes` and a random `GSME_REVIEW_AUTH_TOKEN` of at least 32 characters to enable `/operator/admin`. The browser prompts for username `operator` and that token as its password. Every operator HTML/asset/API/docs request is authenticated; the console token input can remain blank after browser sign-in. Configure `GSME_AUTHORIZED_REVIEWERS` with designated reviewer names for manual approval. This is single-operator access, not company SSO/RBAC. Close the browser's authenticated session when finished.
+- The local console's loopback restriction is unchanged. The legacy parsing preview remains available with `python -m gsme_rag.api.run`.
+- Local originals, relational data and vectors are not uploaded automatically. Migrate all three consistently or ingest sources into the new deployment. A cloud container cannot reach workstation services at `127.0.0.1`, including local Ollama.
+
+Before company rollout, verify HTTPS/identity, provider capacity, operational alerts, retention and a restoration exercise. Back up PostgreSQL with its native backup mechanism and the source/artifact store as a consistent set; retain model/index configuration and either snapshot Qdrant with its supported mechanism or rebuild approved vectors. CI success is not a restoration test. No backup destination or retention policy is invented by the application.
+
+Never commit real secrets, company originals, vectors or evaluation extracts. Do not delete `data/` or Docker volumes as repository cleanup. Keep personal demo/handover reports local.
+
+## Company services and meetings (0.21.0)
+
+Schedule search corrects clear Full/Shared/Both spelling errors such as `feuel`
+and displays its assumption. Query-only spelling also accepts an unambiguous
+one-edit typo in a small FAQ/schedule vocabulary. Flavor identifiers, numbers,
+dates, negation, acronyms and unknown constraints remain exact. This is not a
+general spellchecker and does not alter imported tapeout records.
+
+**Meetings & bookings** opens the live-calendar workflow. Company sign-in is
+required. Select a calendar, title and time, check availability, then prepare a
+proposal. Confirm the displayed proposal with its button or reply `yes, let's do
+it` while that proposal is pending in the current tab. No event is created by
+retrieval or generated answer text. A meeting is not a reservation of foundry
+capacity. Start/end use the browser's timezone, are transmitted with UTC offsets,
+and display in the browser's timezone. Bookings support 5-minute to 8-hour
+durations within the next year. Proposals expire after ten minutes.
+
+The read API is `/api/calendar/*`; mutations use `/api/bookings/*` and require
+explicit confirmation. These are distinct routes/modules in the same Render
+service. A company member can list and cancel their own bookings and recover a
+pending confirmation. A stable provider event ID and durable `creating` state
+allow retries after a lost provider response. PostgreSQL resource locks serialize
+application bookings. Google Calendar does not offer an atomic check-and-book
+operation: a person writing directly to that calendar can race our check. Use a
+dedicated calendar with limited writers. `creating`/`cancelling` records hold their
+slot on uncertain outcomes until reconciliation/cancellation succeeds. The list
+shows locally recorded status; it is not a background sync of external edits.
+
+Roles are server-owned and checked on each signed-in request. `viewer` can search
+and check availability; `member` can also upload/manage their own documents and
+book/cancel their own meetings; `admin` can additionally configure calendars and
+assign roles. `disabled` revokes signed-in access immediately. Public FAQs remain
+public when guest access is enabled. Administrators do not acquire access to
+other users' private sources or chats. Assign explicit roles in Meetings → Company
+administration or `/api/access/members`; bootstrap administrators using exact
+verified subjects in `GSME_COMPANY_ADMIN_SUBJECTS`. `/api/access/me` reports your
+subject. Self-demotion is blocked so another administrator must perform it. The
+existing token-protected operator console remains a separate operational gate.
+
+### Supabase on Render
+
+Supabase PostgreSQL is supported through the existing `GSME_DATABASE_URL` setting;
+do not create a second copy of the relational data. In Supabase → Connect, obtain
+the direct PostgreSQL URL, or its **session** pooler URL when IPv4 is needed. Add
+`sslmode=require`. Connect as the table owner; migrations and the backend need
+owner access. Transaction pooling is not supported for this setup. The app runs
+its migrations at startup. Migration 013 enables RLS on backend-only tables;
+neither Supabase `anon` nor `authenticated` browser roles receive policies.
+Application owners retain private-document checks in the backend. Existing
+databases must be migrated/backed up before switching endpoints; changing a URL
+does not transfer documents, vectors or files. Qdrant and the Render artifact
+disk continue to serve their existing roles.
+
+For optional Supabase sign-in, set `GSME_SUPABASE_URL` and
+`GSME_SUPABASE_PUBLISHABLE_KEY` in Render. Disable public signup in Supabase Auth,
+invite company users, and put `{{ .Token }}` in the email OTP template. The app
+offers Send sign-in code → enter code. Tokens are held in browser memory and
+verified through Supabase Auth's user endpoint on each request; a refresh/reload
+or expiration requires sign-in again. Company content stays persisted under the
+same verified subject. User-editable metadata never grants roles. When Supabase
+Auth is configured it is the active sign-in provider; existing Google-owned
+uploads keep their original owner and are not reassigned by matching an email.
+No Supabase service-role key is required by the browser or these Auth endpoints.
+
+### Connect Google Calendar
+
+1. Create a dedicated organizer account/calendar. Enable Calendar API in a Google
+   Cloud project. Configure its OAuth consent screen and add the organizer as a
+   test user if the project is in testing. Create a **Desktop app** OAuth client.
+2. Set `GSME_CALENDAR_CLIENT_ID` and `GSME_CALENDAR_CLIENT_SECRET` locally. Run
+   `python -m gsme_rag.hosted.calendar_oauth`, sign in as the organizer and approve
+   calendar-event and free/busy access. The helper saves a refresh token under
+   ignored `data/`, refusing to overwrite an existing credential. Do not commit it.
+3. Locally use `GSME_CALENDAR_REFRESH_TOKEN_FILE`; on Render set the secret
+   `GSME_CALENDAR_REFRESH_TOKEN` to the saved token and configure the same client
+   ID/secret. Refresh tokens from Google's external testing mode may expire and
+   require reconnection; configure the consent screen for the real deployment.
+4. Sign in to Muse, read `/api/access/me`, and configure that exact subject as a
+   bootstrap administrator. Restart, open Meetings → Company administration and
+   add the dedicated calendar ID (Calendar settings → Integrate calendar), a name
+   and timezone. The organizer must have access to it. Availability will fail
+   closed if the ID or access is wrong.
+5. In a dedicated test calendar, book a future synthetic meeting, verify it in
+   Google Calendar, retry its confirmation, attempt an overlap from a second user,
+   then cancel it. These live checks need configured credentials; automated tests
+   use a synthetic calendar and never create Google events or send invitations.
+
+Event creation currently makes a private organizer-calendar entry. Attendee
+invitation emails, Google Meet links, recurring meetings, email notifications and
+foundry-capacity reservations are not implemented. The calendar adapter is
+independent of retrieval and can be replaced without rebuilding document vectors.
+Booking lifecycle tests run with `python -m unittest tests.test_company_bookings`;
+real SQL/concurrency cases require an isolated `GSME_TEST_DATABASE_URL` whose
+database name begins `gsme_rag_test`. The example environment's final block lists
+the new settings. No Google/Supabase account is provisioned by deploying this code.
+
+### 0.22.0: authoritative public schedule updates
+
+Muse's Full and Shared schedule pages use a dynamic Wix/Google Sheets widget,
+not ordinary HTML tables. The optional `websync` extra installs Playwright;
+run `python -m playwright install chromium` locally (or set
+`GSME_MUSE_BROWSER_CHANNEL=msedge` for an installed Edge). The optional
+schedule-collector Docker image includes Chromium; the serving image does not.
+Enable `GSME_MUSE_SYNC_ENABLED=yes` only where the collector has sufficient
+memory. Migration 014 creates source/check history.
+
+The hosted worker checks both sources daily. Schedule queries enforce the
+freshness window (`GSME_MUSE_MAX_AGE_SECONDS=900` by default, `0` to recheck every
+lookup). First load / stale checks can take roughly a minute. A failed required
+refresh returns an explicit unavailable result, never silently stale dates.
+Live mode excludes older manually uploaded CSVs from authoritative answers.
+Both website tables publish atomically into the shared library; unchanged data
+reuses its version. Raw JSON, original CSV, source URL, hashes, quarantined
+cells and previous versions are retained. Every payload cell must match the
+fully traversed rendered table. Invalid rows are withheld with an explicit
+incompleteness warning; no date values are repaired by guessing. A row-count
+drop over 25% requires operator inspection and the CLI's `--accept-large-change`
+option, which does not override invalid-cell checks.
+
+Run `python -m gsme_rag.schedules.sync` for an immediate check. Signed-in company
+administrators can inspect/refresh sources in Meetings → Company administration.
+Those integrations remain separate from the private operator console. The source
+URLs are the public Muse Full/Shared tapeout schedule pages; this integration does
+not scrape private portals or infer booking capacity from published dates.
+
+This release also adds bounded spelling assistance (with disclosed assumptions)
+and English calendar-date parsing. Quoted flavors, identifiers, numbers, URLs
+and negations are not silently rewritten. Automated test success is not a claim
+of perfect retrieval, live Google booking verification, or production readiness
+without database, identity, provider and deployment acceptance checks.
+
+Fresh-database validation also corrected an unmatched parenthesis in migration
+`010_auto_accept_clean_paragraphs.sql`; existing installation data is not reset.
+Source-pinned evaluation now carries the hosted comparison-context interface,
+including current-approval and source-version checks. Contextual siblings remain
+distinct from vector hits and do not receive invented rerank scores.
+
+### 0.23.1: PDF evidence-fidelity audit
+
+Parser profile `0.18.3` distinguishes this revision when the same PDF is
+reingested. Repeated full-page slide art with independent selectable prose no
+longer creates a visual gap on every page; unique figures still do. Stray glyphs
+inside raster charts no longer suppress review-marked image OCR. Broken
+punctuation-only PDF text cannot be automatically accepted. The operator's PDF
+preview now hashes and renders one byte snapshot, avoiding Windows file locks.
+Short label-only visual slides are held for review; an independent prose
+sentence beside a figure can still be used without trusting the figure.
+The audit command uses source-hash directories so same-named stored originals
+cannot overwrite one another. These changes do not automatically republish or
+re-embed existing documents; source review and indexing are separate steps.
+Migration `015_reconcile_clean_text_policy.sql` reapplies the v2 clean-text
+approval constraint/function for databases whose migration ledger recorded v2
+but whose live schema still enforced v1. It changes no review decisions or
+evidence rows and is safe on an already-correct v2 schema.
+
+### 0.23.0: separate public-source collection from chat serving
+
+The local default remains `GSME_MUSE_SYNC_MODE=inline`. For Render, the Blueprint
+defines an hourly UTC `gsme-muse-schedule-collector` cron service with its own
+Chromium image and a persistent `gsme-muse` web service without Chromium. The
+collector opens only the two public Muse schedule pages, captures each widget's
+JSON and every rendered table cell, and sends the evidence over Render's private
+network. A shared 32+-character secret signs the exact JSON body and timestamp;
+the app rejects altered/expired requests, revalidates both sources, and publishes
+them atomically. Cron has no persistent disk; the app stores raw evidence and
+version history on its mounted disk and in PostgreSQL. No website username,
+vendor download key, screenshots or OCR are used for this source.
+
+In external mode, chat requests never start Chromium. `GSME_MUSE_MAX_AGE_SECONDS`
+limits how old a successful website check may be; the Blueprint uses 7200 seconds
+for an hourly collector. If the collector fails or rows are invalid, schedule
+answers fail closed rather than returning old dates. The UI reports the source
+check time. This is a checked snapshot, not a real-time website transaction:
+changes made between hourly checks cannot be seen until the next successful run.
+The two visibly invalid 22nm source dates remain quarantined. The user-proposed
+`03/17/2027` appears only as an unverified correction in their review metadata;
+the original `03/17/0206` remains in raw evidence and neither row enters
+trusted schedule search until Muse confirms the corrected value.
+
+The collector is a separate short-lived compute service, but the current public
+FastAPI app still owns the database connection and document-ingestion worker.
+This is **not** a separate zero-credential public gateway and private backend.
+Use the existing server-side owner/role checks and keep database credentials out
+of browser JavaScript. A compromised web-server process could still access its
+configured database. A fully isolated gateway/private-API deployment would add
+an always-on service and needs a separate security/cost review.
+
+The Blueprint keeps `dev` as its deployment branch. Add a fresh release to `dev`
+only after tests and review. Applying the updated Blueprint creates a paid cron
+resource; do not sync it merely to test a local code change. Existing Blueprint
+services need the new `sync:false` Supabase/Calendar variables and the optional
+`GSME_HOSTED_ADMIN_ENABLED` setting entered in Render's Environment page. Keep
+hosted administration off until its separate strong token and reviewer list are
+configured. This release does not provision those accounts,
+perform a live Google booking, or guarantee 100% answer accuracy.
+
+Run ordinary synthetic tests without loading the production `.env` into the test
+process. For opt-in isolated PostgreSQL/Qdrant tests, use a database named
+`gsme_rag_test...`, a test Qdrant endpoint, and set
+`GSME_MUSE_SYNC_ENABLED=no` so hosted API fixtures do not call the live website.
+Live website checks use `MuseWebsite.fetch()` separately and never publish by
+themselves.

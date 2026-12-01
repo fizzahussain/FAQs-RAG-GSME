@@ -10,7 +10,7 @@ from .bookings import BookingService, BookingProposal, TimeWindow, ResourceInput
 from .calendar_provider import CalendarUnavailable
 from .identity import IdentityUnavailable, InvalidIdentity
 from .roles import CompanyRoles
-from gsme_rag.schedules.sync import MuseScheduleSync, enabled as muse_sync_enabled
+from gsme_rag.schedules.sync import MuseScheduleSync, enabled as muse_sync_enabled, sync_mode
 
 
 class CodeRequest(BaseModel):
@@ -82,6 +82,8 @@ def company_router(store, tenant, identity, provider, auth, rate):
         rate("muse-sync:"+tenant,2)
         if not muse_sync_enabled():
             raise HTTPException(409,"Enable GSME_MUSE_SYNC_ENABLED after installing the browser dependency")
+        if sync_mode() == "external":
+            raise HTTPException(409,"Run the separate Muse source collector; this server does not open the website browser")
         return {"sources":MuseScheduleSync(store,tenant).refresh()}
 
     @router.get("/access/members", tags=["Company access"])
