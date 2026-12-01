@@ -1,0 +1,12 @@
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app
+
+# The public image has no parser, database, vector-store, or AI SDKs.
+RUN pip install --no-cache-dir "fastapi>=0.162,<0.163" "httpx>=0.28,<1" "uvicorn[standard]>=0.30.6"
+COPY src/gsme_rag/hosted/gateway.py ./gsme_rag/hosted/gateway.py
+COPY src/gsme_rag/hosted/web ./gsme_rag/hosted/web
+
+EXPOSE 10000
+CMD ["python", "-m", "gsme_rag.hosted.gateway"]

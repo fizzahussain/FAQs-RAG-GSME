@@ -5,6 +5,7 @@ import os
 from gsme_rag.storage.config import from_env
 from gsme_rag.storage.postgres import EvidenceStore
 from .app import HostedSettings, create_hosted_app
+from .private_boundary import install_private_boundary
 
 
 def create_app():
@@ -17,6 +18,8 @@ def create_app():
     if os.getenv("GSME_HOSTED_ADMIN_ENABLED", "no") == "yes":
         from gsme_rag.storage.admin import create_admin_app
         app.mount("/operator", create_admin_app(settings, store, remote_origin=hosted.origin))
+    if os.getenv("GSME_PRIVATE_BACKEND_ONLY", "no") == "yes":
+        install_private_boundary(app, os.getenv("GSME_PRIVATE_GATEWAY_SECRET", ""))
     return app
 
 
