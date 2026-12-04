@@ -770,7 +770,8 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
             with backend() as (provider, reranker, vectors):
                 report = retrieve(scoped, vectors, provider, reranker, settings, hosted.tenant,
                     question, RetrievalOptions(document_id=document, min_rerank_score=hosted.min_rerank_score,
-                        local_outage_fallback=local_fallback_enabled()),
+                        local_outage_fallback=local_fallback_enabled(),
+                        gemini_outage_fallback=os.getenv("GSME_ANSWER_FALLBACK_PROVIDER") == "gemini"),
                     **({"on_event":on_event} if on_event else {}))
             if cancelled():
                 raise AnswerCancelled()

@@ -27,6 +27,7 @@ class RetrievalOptions:
     min_rerank_score: float | None = None
     query_mode: str = "original"
     local_outage_fallback: bool = False
+    gemini_outage_fallback: bool = False
 
     def __post_init__(self):
         if not 1 <= self.top_k <= 20 or not self.top_k <= self.candidate_count <= 100:
@@ -107,16 +108,19 @@ def retrieve(store, vectors, provider, reranker, settings, tenant_id: str, quest
     if not scope:
         return finish("no_eligible_evidence")
     outage_key = cooldown_key(provider, reranker)
-    local_mode = options.local_outage_fallback and provider.external and cooling_down(outage_key)
+    outage_enabled = options.local_outage_fallback or options.gemini_outage_fallback
+    recovery_backend = "gemini" if options.gemini_outage_fallback else "ollama"
+    local_mode = outage_enabled and provider.external and cooling_down(outage_key)
     report["fallback_used"] = False
 
     def use_local(stage, error=None):
         report["fallback_used"] = True
-        report["warnings"].append("local_outage_recovery_quality_not_cohere_equivalent")
-        emit("retrieval.fallback", stage=stage, backend="ollama", fallback_used=True,
+        report["warnings"].append(recovery_backend + "_outage_recovery_quality_not_cohere_equivalent")
+        report["recovery_backend"] = recovery_backend
+        emit("retrieval.fallback", stage=stage, backend=recovery_backend, fallback_used=True,
              failure_reason=error.error_code if error else "provider_cooldown")
         if on_event:
-            on_event({"type":"status", "stage":"local_retrieval", "backend":"ollama", "fallback_used":True})
+            on_event({"type":"status", "stage":"local_retrieval", "backend":recovery_backend, "fallback_used":True})
 
     phase = time.perf_counter()
     query_vectors = []
@@ -128,7 +132,7 @@ def retrieve(store, vectors, provider, reranker, settings, tenant_id: str, quest
                 with operation("retrieval.query_embedding", request_id=report["request_id"], model=provider.model_version):
                     query_vectors.append(provider.embed_query(variant))
     except ProviderOperationError as error:
-        if not (options.local_outage_fallback and provider.external and record_outage(outage_key, error)):
+        if not (outage_enabled and provider.external and record_outage(outage_key, error)):
             raise
         local_mode = True
         use_local("query_embedding", error)
@@ -138,7 +142,7 @@ def retrieve(store, vectors, provider, reranker, settings, tenant_id: str, quest
     with operation("retrieval.candidate_search", request_id=report["request_id"]):
         if local_mode:
             use_local("lexical_candidates")
-            report["strategy"] = "bm25_local_outage"
+            report["strategy"] = "bm25_gemini_outage" if options.gemini_outage_fallback else "bm25_local_outage"
             rankings = [vectors.lexical_query(tenant_id, variant, options.candidate_count,
                          model_version=provider.model_version, point_ids=scope) for variant in plan.variants]
         else:
@@ -183,18 +187,24 @@ def retrieve(store, vectors, provider, reranker, settings, tenant_id: str, quest
     if local_mode:
         bound_local_candidates()
     documents = [row["evidence_text"] for _, _, row in candidates]
-    active_reranker = OllamaReranker() if local_mode else reranker
+    def recovery_reranker():
+        if options.gemini_outage_fallback:
+            from .gemini_fallback import GeminiReranker
+            return GeminiReranker()
+        return OllamaReranker()
+
+    active_reranker = recovery_reranker() if local_mode else reranker
     try:
         with operation("retrieval.rerank", request_id=report["request_id"], candidates=len(candidates), model=active_reranker.model_version):
             ranked = validate_ranking(active_reranker.rank(plan.variants[0], documents), len(candidates))
     except ProviderOperationError as error:
-        if local_mode or not (options.local_outage_fallback and provider.external and record_outage(outage_key, error)):
+        if local_mode or not (outage_enabled and provider.external and record_outage(outage_key, error)):
             raise
         local_mode = True
         use_local("reranking", error)
         bound_local_candidates()
         documents = [row["evidence_text"] for _, _, row in candidates]
-        active_reranker = OllamaReranker()
+        active_reranker = recovery_reranker()
         ranked = validate_ranking(active_reranker.rank(plan.variants[0], documents), len(candidates))
     report["reranker_model"] = active_reranker.model_version
     report["rerank_input_count"] = len(candidates)

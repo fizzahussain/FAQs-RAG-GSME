@@ -604,8 +604,14 @@ Google; the existing external/answer content approvals remain required. Keep
 service and redeploy. Keys in a workstation `.env` are not deployed to Render.
 The Gemini fallback runs only after an operational primary answer-provider
 failure. Insufficient evidence or invalid output never triggers model switching.
-Cohere embedding/reranking outages still need working retrieval; Gemini answer
-fallback does not create a replacement search index.
+With the Gemini fallback enabled, hosted retrieval also recovers from Cohere
+query-embedding/reranking outages. It queries the existing authorized lexical
+index and uses Gemini for relevance ranking, then Gemini for the answer. This
+requires `GSME_RERANK_CONTENT_APPROVED=yes` as well. It does not substitute Gemini
+vectors into the Cohere collection. Lexical recovery can miss semantic matches;
+fallback relevance scores are not calibrated to Cohere scores, so an explicit
+Cohere minimum score still blocks recovery instead of silently relaxing the gate.
+New document embedding/indexing still requires working Cohere quota.
 
 If Meetings has no calendar/time controls, an administrator must register a
 booking resource: sign in, open Meetings > Company administration > Add booking

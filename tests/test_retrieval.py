@@ -52,6 +52,26 @@ class MemoryStore:
 
 
 class RetrievalTests(TestCase):
+    def test_gemini_outage_uses_scoped_lexical_candidates_without_ollama(self):
+        from gsme_rag.retrieval import local_fallback
+        self.provider.external = self.reranker.external = True
+        self.provider.encode_tokens = Mock(side_effect=ProviderOperationError("quota", error_code="quota_exhausted"))
+        self.vectors.lexical_query.return_value = [SimpleNamespace(id="p1", score=1)]
+        gemini = Mock(model_version="gemini-relevance-test")
+        gemini.rank.return_value = [RankedPassage(0, .9)]
+        with patch.dict(local_fallback._cooldowns, {}, clear=True), \
+             patch("gsme_rag.retrieval.gemini_fallback.GeminiReranker", return_value=gemini), \
+             patch("gsme_rag.retrieval.service.OllamaReranker") as ollama:
+            first = self.run_query(gemini_outage_fallback=True)
+            second = self.run_query(gemini_outage_fallback=True)
+            self.assertEqual(first["strategy"], "bm25_gemini_outage")
+            self.assertEqual(second["recovery_backend"], "gemini")
+            self.assertTrue(first["results"])
+            self.assertEqual(self.provider.encode_tokens.call_count, 1)
+            ollama.assert_not_called()
+            with self.assertRaises(ProviderOperationError):
+                self.run_query(gemini_outage_fallback=True, min_rerank_score=.5)
+
     def test_local_candidate_limit_is_explicit_and_keeps_requested_top_k(self):
         from gsme_rag.retrieval import local_fallback
         self.provider.external = self.reranker.external = True
