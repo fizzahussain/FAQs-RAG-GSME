@@ -593,3 +593,22 @@ current magic-link sign-in still sends an email per login. Supporting many staff
 without SMTP calls for an additional login method, such as Supabase Google OAuth
 or password sign-in; neither was enabled by these changes. Google sign-in uses a
 separate Web OAuth client, retaining the existing Calendar Desktop client.
+
+### Hosted Gemini answer fallback
+
+Keep `GSME_ANSWER_PROVIDER=cohere` and set `GSME_ANSWER_FALLBACK_PROVIDER=gemini`,
+`GEMINI_API_KEY`, and `GSME_GEMINI_MODEL` to an available generate-content model.
+Enable `GSME_GEMINI_CONTENT_APPROVED=yes` only when company content may be sent to
+Google; the existing external/answer content approvals remain required. Keep
+`GSME_LOCAL_OUTAGE_FALLBACK=no` on Render. Save these settings on the existing web
+service and redeploy. Keys in a workstation `.env` are not deployed to Render.
+The Gemini fallback runs only after an operational primary answer-provider
+failure. Insufficient evidence or invalid output never triggers model switching.
+Cohere embedding/reranking outages still need working retrieval; Gemini answer
+fallback does not create a replacement search index.
+
+If Meetings has no calendar/time controls, an administrator must register a
+booking resource: sign in, open Meetings > Company administration > Add booking
+calendar, enter its name, dedicated Calendar ID and timezone, then Save calendar.
+OAuth credentials enable the provider but do not register a booking resource.
+Guests can then submit requests for staff approval.

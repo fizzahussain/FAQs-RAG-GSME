@@ -68,11 +68,14 @@ class AnswerSettings:
     primary_provider: str = "cohere"
     gemini_model: str = ""
     local_fallback: bool = True
+    fallback_provider: str = "none"
 
     def __post_init__(self):
         if (not self.command_model.startswith("command-") or not self.ollama_model.strip()
                 or ":cloud" in self.ollama_model or not 1 <= self.timeout <= 120
                 or not 128 <= self.max_output_tokens <= 1024 or not 2000 <= self.prompt_bytes <= 6600
+                or self.fallback_provider not in {"none", "gemini"}
+                or (self.primary_provider == "gemini" and self.fallback_provider == "gemini")
                 or self.compression not in {"none", "paragraph"} or self.primary_provider not in {"cohere", "gemini"}):
             raise ValueError("Invalid bounded answer provider configuration")
 
@@ -83,7 +86,8 @@ class AnswerSettings:
                    timeout=float(os.getenv("GSME_ANSWER_TIMEOUT", "60")),
                    compression=os.getenv("GSME_CONTEXT_COMPRESSION", "none"),
                    primary_provider=os.getenv("GSME_ANSWER_PROVIDER", "cohere"),
-                   gemini_model=os.getenv("GSME_GEMINI_MODEL", ""), local_fallback=local_fallback_enabled())
+                   gemini_model=os.getenv("GSME_GEMINI_MODEL", ""), local_fallback=local_fallback_enabled(),
+                   fallback_provider=os.getenv("GSME_ANSWER_FALLBACK_PROVIDER", "none"))
 
 
 def local_fallback_enabled():
@@ -531,7 +535,13 @@ def generate_answer(question, retrieval, current, settings=None, primary=None, f
             primary = GeminiAnswers(settings)
         else:
             primary = CommandAnswers(settings)
-    fallback = fallback or OllamaAnswers(settings)
+    fallback_enabled = settings.local_fallback or settings.fallback_provider == "gemini"
+    if fallback is None:
+        if settings.fallback_provider == "gemini":
+            from .gemini import GeminiAnswers
+            fallback = GeminiAnswers(settings)
+        else:
+            fallback = OllamaAnswers(settings)
     response = {"status": "insufficient_evidence", "text": "Not enough evidence in the available documents to answer reliably.",
                 "answer_protocol": "passage_selection_v1",
                 "claims": [], "citations": [], "provider": None, "model": None, "fallback_used": False,
@@ -626,11 +636,11 @@ def generate_answer(question, retrieval, current, settings=None, primary=None, f
 
     # Retrieval already observed a provider outage: do not immediately call the
     # same exhausted account for generation. Citation/access checks still apply.
-    if not settings.local_fallback and retrieval.get("fallback_used"):
+    if not fallback_enabled and retrieval.get("fallback_used"):
         response.update(status="provider_unavailable", text="Hosted search is temporarily unavailable. Please try again later.")
         return finish()
     providers = ([(1, fallback)] if retrieval.get("fallback_used") else
-                 list(enumerate((primary, fallback))) if settings.local_fallback else [(0, primary)])
+                 list(enumerate((primary, fallback))) if fallback_enabled else [(0, primary)])
     if retrieval.get("fallback_used"):
         response["warnings"].append("local_retrieval_outage_recovery")
     for index, provider in providers:
@@ -699,7 +709,7 @@ def generate_answer(question, retrieval, current, settings=None, primary=None, f
             return finish()
         except AnswerProviderUnavailable:
             emit("answer.provider.unavailable", backend=provider.name, model=provider.model)
-            if index == 0 and settings.local_fallback:
+            if index == 0 and fallback_enabled:
                 if on_event:
                     on_event({"type":"reset", "reason":"primary_provider_unavailable"})
                 response["warnings"].append("primary_answer_provider_unavailable")

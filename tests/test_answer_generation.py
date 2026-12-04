@@ -37,6 +37,26 @@ def provider(name, value=None, error=None):
 
 
 class AnswerTests(TestCase):
+    def test_gemini_fallback_on_hosted_primary_outage(self):
+        settings = AnswerSettings(local_fallback=False, fallback_provider="gemini", gemini_model="gemini-test")
+        primary = provider("cohere", error=AnswerProviderUnavailable("quota"))
+        fallback = provider("gemini")
+        with patch("gsme_rag.generation.gemini.GeminiAnswers", return_value=fallback):
+            result = generate_answer("Who?", report(), lambda _: True, settings=settings, primary=primary)
+        self.assertEqual(result["status"], "answered")
+        self.assertEqual(result["provider"], "gemini")
+        self.assertTrue(result["fallback_used"])
+        fallback.generate.assert_called_once()
+
+    def test_gemini_fallback_does_not_retry_insufficient_or_invalid_answers(self):
+        settings = AnswerSettings(local_fallback=False, fallback_provider="gemini")
+        for value in ({"status":"insufficient_evidence", "claims":[]}, {"status":"answered", "claims":[]}):
+            with self.subTest(value=value):
+                fallback = provider("gemini")
+                generate_answer("Who?", report(), lambda _: True, settings=settings,
+                                primary=provider("cohere", value), fallback=fallback)
+                fallback.generate.assert_not_called()
+
     def test_render_disables_ollama_for_search_and_answer_fallback_by_default(self):
         from gsme_rag.generation.answers import local_fallback_enabled
         from gsme_rag.hosted.app import local_search_error

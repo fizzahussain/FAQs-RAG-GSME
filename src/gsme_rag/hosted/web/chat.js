@@ -792,7 +792,10 @@ async function loadMeetings() {
   if (epoch !== sessionEpoch) return;
   $("meeting-resource").replaceChildren(...resources.resources.map(r => new Option(`${r.name} (${r.timezone})`, r.id)));
   $("meeting-timezone").textContent = `Your timezone: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`;
-  $("meetings-notice").textContent = resources.enabled ? "Check availability, then submit your request. Staff must approve it before it is booked." : "The operator still needs to connect Google Calendar.";
+  $("meetings-notice").textContent = !resources.enabled ? "The operator still needs to connect Google Calendar." :
+    !resources.resources.length ? (me.role === "admin" ? "Add a booking calendar in Company administration below to enable meeting requests." : "Meeting requests are not available yet. A staff administrator needs to add the booking calendar.") :
+    me.role === "viewer" ? "Your account has view-only access. Contact a staff administrator to request booking access." :
+    "Check availability, then submit your request. Staff must approve it before it is booked.";
   $("meeting-form").hidden = me.role === "viewer" || !resources.enabled || !resources.resources.length;
   $("company-admin-tools").hidden = me.role !== "admin";
   $("guest-booking-contact").hidden = me.role !== "guest";
