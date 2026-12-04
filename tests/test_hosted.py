@@ -771,7 +771,10 @@ class HostedIsolationTests(TestCase):
         self.assertEqual(self.client.get(f"/api/source/{version}", headers={"Authorization": "Bearer bob"}).status_code, 404)
         self.assertEqual(self.client.get(f"/api/source/{version}", headers={"Authorization": "Bearer alice"}).status_code, 200)
         self.assertEqual(self.client.post("/api/chat", json={"question": "Hi", "tenant": "evil"}).status_code, 422)
-        self.assertEqual(self.client.get("/admin").status_code, 404)
+        portal = self.client.get("/admin")
+        self.assertEqual(portal.status_code, 200)
+        self.assertIn("/assets/admin.js", portal.text)
+        self.assertNotIn("/assets/console.js", portal.text)  # Operator console remains separate.
         self.assertEqual(self.client.get("/api/logs").status_code, 404)
         self.assertEqual(self.client.post("/api/review", json={}).status_code, 404)
         self.assertEqual(self.client.post("/api/chat", headers={"Origin": "https://evil.example"}, json={"question": "Hi"}).status_code, 403)

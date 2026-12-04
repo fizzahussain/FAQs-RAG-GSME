@@ -71,6 +71,7 @@ jobs:
       - name: Browser script syntax
         run: |
           node --check src/gsme_rag/hosted/web/chat.js
+          node --check src/gsme_rag/hosted/web/admin.js
           node --check src/gsme_rag/storage/web/console.js
           node --check src/gsme_rag/storage/web/search.js
       - name: Build application image and check OCR imports

@@ -24,6 +24,7 @@
       <details><summary>About your workspace</summary><p id="workspace-note">Follow-ups use recent questions in the same chat. Answers search current approved document evidence.</p><p>PDF, Word, Excel, PowerPoint, CSV and images · up to 20 MiB. Accepted text may be sent to configured AI services. Uncertain extraction stays held.</p></details>
       <button id="signin" class="secondary-button" hidden>Company sign-in</button><button id="signout" class="secondary-button" hidden>Sign out</button><div id="googleButton"></div>
       <button id="open-meetings" class="secondary-button" type="button">Meetings &amp; bookings</button>
+    <a id="admin-nav" href="/admin" hidden>Admin portal</a>
       <span class="workspace-label"><span aria-hidden="true">●</span> Document workspace</span>
     </div>
   </dialog>
@@ -68,25 +69,20 @@
 <!-- Meeting writes always require a visible proposal and explicit confirmation. -->
 <dialog id="meetings-dialog" aria-labelledby="meetings-title">
   <div class="viewer-heading"><h2 id="meetings-title">Meetings</h2><button id="close-meetings" type="button">Close</button></div>
-  <p>Request a meeting with the team. A separate staff member must approve it before it is booked. A meeting does not reserve tapeout capacity.</p>
+  <p class="booking-intro">Meet with the GSME team</p><p class="booking-help">Choose a time, review your details, then submit. Staff will review your request before the meeting is confirmed. Tapeout capacity is booked separately.</p>
   <p id="meetings-notice" role="status"></p>
-  <form id="meeting-form">
+  <form id="meeting-form" hidden><p class="booking-step">1 ? Choose your meeting</p>
     <fieldset id="guest-booking-contact" hidden><legend>Your contact details</legend><label>Name<input id="booking-contact-name" maxlength="120" autocomplete="name"></label><label>Email<input id="booking-contact-email" type="email" maxlength="254" autocomplete="email"></label><p>Staff use these unverified details to review your request. Keep this browser's cookies to view or cancel it. Submitting does not send an invitation email.</p></fieldset>
     <label>Calendar<select id="meeting-resource" required></select></label>
     <label>Meeting title<input id="meeting-title" maxlength="160" required placeholder="Tapeout planning discussion"></label>
     <label>Start (your local timezone)<input id="meeting-start" type="datetime-local" required></label>
     <label>End (your local timezone)<input id="meeting-end" type="datetime-local" required></label>
     <p id="meeting-timezone"></p><button type="button" id="check-meeting">Check availability</button>
-    <button type="submit">Prepare booking</button>
+    <button type="submit">Review request</button>
   </form>
-  <div id="meeting-proposal" hidden><p id="meeting-summary"></p><button id="confirm-meeting" type="button">Submit for staff approval</button></div>
-  <h3>My bookings</h3><div id="my-bookings"></div>
-  <details id="company-admin-tools" hidden><summary>Company administration</summary>
-    <h3>Muse website schedules</h3><p id="muse-source-status">Loading source status…</p><button id="refresh-muse-source" type="button">Refresh public schedules now</button>
-    <h3>Meeting requests awaiting staff review</h3><div id="booking-reviews"></div>
-    <form id="resource-form"><h3>Add booking calendar</h3><label>Name<input id="resource-name" required maxlength="120"></label><label>Google Calendar ID<input id="resource-calendar" required></label><label>Timezone<input id="resource-timezone" value="Asia/Karachi" required></label><button type="submit">Save calendar</button></form>
-    <form id="role-form"><h3>Member access</h3><label>Verified subject ID<input id="role-subject" required placeholder="supabase:... or google:..."></label><label>Role<select id="role-value"><option>viewer</option><option>member</option><option>admin</option><option>disabled</option></select></label><button type="submit">Update role</button></form><div id="member-list"></div>
-  </details>
+  <div id="meeting-proposal" class="booking-review" hidden><p class="booking-step">2 ? Review and submit</p><p id="meeting-summary"></p><button id="confirm-meeting" type="button">Submit for staff approval</button></div>
+  <div class="viewer-heading"><h3>Your meeting requests</h3><button id="refresh-meetings" type="button">Refresh status</button></div><p id="booking-identity-note" class="booking-help"></p><div id="my-bookings" aria-live="polite"></div>
+  <a id="admin-portal-link" class="admin-link" href="/admin" hidden>Open Admin portal</a>
 </dialog>
 <dialog id="company-signin" aria-labelledby="company-signin-title"><h2 id="company-signin-title">Company sign-in</h2><p>Use your invited email address. Ask the operator for an invitation if needed.</p><form id="company-signin-form"><label>Email<input id="company-email" type="email" required autocomplete="email"></label><button id="send-company-link" type="submit">Send Sign-in Link</button><button id="close-company-signin" type="button">Close</button><p id="company-signin-notice" role="status"></p></form></dialog>
 </body>

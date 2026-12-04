@@ -212,7 +212,7 @@ async function api(path, options = {}) {
   if (!["GET", "HEAD"].includes(options.method || "GET")) headers.set("X-GSME-Session", "1");
   const response = await fetch("/api/" + path, {...options, headers, credentials: "same-origin"});
   if (!response.ok) {
-    if ([401, 403].includes(response.status) && (credential || companySignedIn) && credential === requestCredential) {
+    if (response.status === 401 && (credential || companySignedIn) && credential === requestCredential) {
       credential = ""; companySignedIn = false; sessionEpoch++; clearPrivateState();
     }
     let body; try { body = await response.json(); } catch {}
@@ -332,17 +332,15 @@ function clearPrivateState() {
   $("document-count").textContent = "0"; $("jump-latest").hidden = true; followConversation = true;
   $("scope").replaceChildren(new Option("All files", ""));
   $("document-links").replaceChildren();
-  $("signout").hidden = true;
+  $("signout").hidden = true; $("admin-nav").hidden = true;
   $("signin").hidden = !config.private_uploads_enabled;
   pendingMeeting = null;
   meetingDraftKey = null; meetingDraftSignature = "";
-  $("my-bookings").replaceChildren(); $("member-list").replaceChildren(); $("booking-reviews").replaceChildren();
+  $("my-bookings").replaceChildren();
   $("meeting-resource").replaceChildren(); $("meeting-form").reset();
-  $("role-form").reset(); $("resource-form").reset();
   $("company-signin-form").reset(); $("company-signin-notice").textContent = "";
   $("meeting-summary").textContent = ""; $("meetings-notice").textContent = "";
-  $("muse-source-status").textContent = "";
-  $("meeting-proposal").hidden = true; $("company-admin-tools").hidden = true;
+  $("meeting-proposal").hidden = true; $("admin-portal-link").hidden = true;
   $("meetings-dialog").close(); $("company-signin").close();
   $("googleButton").replaceChildren(); $("file").value = "";
   setSearchMode("chat");
@@ -386,7 +384,7 @@ async function library() {
   const epoch = sessionEpoch, result = await (await api("documents")).json();
   if (epoch !== sessionEpoch) return;
   companySignedIn = Boolean(result.signed_in);
-  $("signout").hidden = !companySignedIn;
+  $("signout").hidden = !companySignedIn; $("admin-nav").hidden = !companySignedIn;
   $("signin").hidden = companySignedIn || !config.private_uploads_enabled;
   const selected = $("scope").value;
   $("documents").replaceChildren(); $("document-links").replaceChildren();
@@ -790,23 +788,28 @@ async function loadMeetings() {
     credential || companySignedIn ? api("access/me").then(r => r.json()) : Promise.resolve({role:"guest"}),
     api("calendar/resources").then(r => r.json()), api("bookings").then(r => r.json())]);
   if (epoch !== sessionEpoch) return;
+  const selectedResource = $("meeting-resource").value;
   $("meeting-resource").replaceChildren(...resources.resources.map(r => new Option(`${r.name} (${r.timezone})`, r.id)));
+  if (resources.resources.some(r => r.id === selectedResource)) $("meeting-resource").value = selectedResource;
+  $("booking-identity-note").textContent = me.role === "guest" ? "Your requests are saved for this browser. Use the same browser to check their status." : "Showing requests made with your company account. Guest requests stay in the browser session that created them.";
   $("meeting-timezone").textContent = `Your timezone: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`;
   $("meetings-notice").textContent = !resources.enabled ? "The operator still needs to connect Google Calendar." :
-    !resources.resources.length ? (me.role === "admin" ? "Add a booking calendar in Company administration below to enable meeting requests." : "Meeting requests are not available yet. A staff administrator needs to add the booking calendar.") :
+    !resources.resources.length ? (me.role === "admin" ? "Open the Admin portal to connect your booking calendar." : "Meeting requests are not available yet. A staff administrator needs to add the booking calendar.") :
     me.role === "viewer" ? "Your account has view-only access. Contact a staff administrator to request booking access." :
     "Check availability, then submit your request. Staff must approve it before it is booked.";
   $("meeting-form").hidden = me.role === "viewer" || !resources.enabled || !resources.resources.length;
-  $("company-admin-tools").hidden = me.role !== "admin";
+  $("admin-portal-link").hidden = me.role !== "admin";
   $("guest-booking-contact").hidden = me.role !== "guest";
   $("booking-contact-name").required = me.role === "guest";
   $("booking-contact-email").required = me.role === "guest";
   $("my-bookings").replaceChildren();
   for (const b of bookings.bookings) {
     const row = document.createElement("div"), text = document.createElement("p");
-    text.textContent = `${b.title} · ${new Date(b.starts_at).toLocaleString()} – ${new Date(b.ends_at).toLocaleString()} · ${bookingState(b.state)}`;
+    row.className = "booking-card";
+    const expired = b.state === "proposed" && new Date(b.expires_at) <= new Date();
+    text.textContent = `${b.title} · ${new Date(b.starts_at).toLocaleString()} – ${new Date(b.ends_at).toLocaleString()} · ${expired ? "Draft expired: choose a new time" : bookingState(b.state)}`;
     row.append(text);
-    if (me.role !== "viewer" && b.state === "proposed") {
+    if (me.role !== "viewer" && b.state === "proposed" && !expired) {
       const retry = document.createElement("button"); retry.type = "button";
       retry.textContent = b.state === "creating" ? "Check / finish booking" : "Review proposal";
       retry.onclick = () => showMeetingProposal(b); row.append(retry);
@@ -822,42 +825,8 @@ async function loadMeetings() {
     }
     $("my-bookings").append(row);
   }
-  if (!bookings.bookings.length) $("my-bookings").textContent = "No meetings booked yet.";
-  if (me.role === "admin") {
-    const reviews = await (await api("bookings/review")).json();
-    if (epoch !== sessionEpoch) return;
-    $("booking-reviews").replaceChildren();
-    for (const b of reviews.bookings) {
-      const row = document.createElement("div"), text = document.createElement("p");
-      const resourceName = resources.resources.find(r => r.id === b.resource_id)?.name || "Calendar";
-      text.textContent = `${resourceName}: ${b.title}, ${new Date(b.starts_at).toLocaleString()} to ${new Date(b.ends_at).toLocaleString()} (${bookingState(b.state)})`;
-      if (b.guest_contact) text.textContent += ` Contact supplied by guest (unverified): ${b.requester_name || ""}, ${b.requester_email || ""}.`;
-      row.append(text);
-      for (const action of b.state === "creating" ? ["approve"] : ["approve", "deny"]) {
-        const button = document.createElement("button"); button.type = "button";
-        button.textContent = action === "deny" ? "Deny" : b.state === "creating" ? "Check / finish approved booking" : "Approve";
-        button.onclick = async () => {
-          if (!window.confirm(`${action === "deny" ? "Deny" : "Approve"} this meeting request?`)) return;
-          button.disabled = true;
-          try {
-            const result = await companyJson(`bookings/${b.id}/${action}`, {confirmed:true});
-            await loadMeetings();
-            $("meetings-notice").textContent = result.state === "confirmed" ? "Approved and confirmed in Google Calendar." : "Request denied. No Calendar event was created.";
-          } catch (error) { $("meetings-notice").textContent = error.message; button.disabled = false; }
-        };
-        row.append(button);
-      }
-      $("booking-reviews").append(row);
-    }
-    if (!reviews.bookings.length) $("booking-reviews").textContent = "No requests awaiting your review.";
-    const members = await (await api("access/members")).json();
-    if (epoch !== sessionEpoch) return;
-    $("member-list").textContent = `Your subject: ${me.subject}. Explicit roles: ` + members.members.map(m => `${m.subject}: ${m.role}`).join("; ");
-    const source = await (await api("integrations/muse/schedules")).json();
-    if (epoch !== sessionEpoch) return;
-    $("muse-source-status").textContent = source.enabled ? source.sources.map(s =>
-      `${s.schedule_kind}: checked ${s.checked_at ? new Date(s.checked_at).toLocaleString() : "not yet"}; ${s.trusted_rows} valid rows, ${s.quarantined_rows} held${s.last_error ? "; refresh failed: "+s.last_error : ""}`).join(". ") || "Waiting for initial import." : "Automatic website schedules are disabled in server settings.";
-  }
+  if (!bookings.bookings.length) $("my-bookings").textContent = "No requests yet. Choose a time above to get started.";
+
 }
 
 function meetingBody() {
@@ -873,7 +842,13 @@ function meetingBody() {
 
 function showMeetingProposal(b) {
   pendingMeeting = b;
-  $("meeting-summary").textContent = `Submit ${b.title} from ${new Date(b.starts_at).toLocaleString()} to ${new Date(b.ends_at).toLocaleString()} for staff approval? This does not reserve the time.`;
+  $("meeting-title").value = b.title;
+  $("meeting-resource").value = b.resource_id;
+  for (const [id, value] of [["meeting-start",b.starts_at],["meeting-end",b.ends_at]]) {
+    const date = new Date(value);
+    $(id).value = new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);
+  }
+  $("meeting-summary").textContent = `Submit ${b.title} from ${new Date(b.starts_at).toLocaleString()} to ${new Date(b.ends_at).toLocaleString()} for staff approval? This does not reserve the time. Submit within 10 minutes; submitted requests stay in your request list.`;
   $("meeting-proposal").hidden = false;
 }
 
@@ -886,8 +861,9 @@ async function confirmPendingMeeting() {
     if (epoch !== sessionEpoch) return;
     pendingMeeting = null; $("meeting-proposal").hidden = true;
     const text = result.state === "confirmed" ? `Meeting confirmed: ${result.title}.` : `Request submitted for staff approval: ${result.title}. Your meeting is not booked until staff approve it.`;
-    $("meetings-notice").textContent = text; message("assistant", text);
+    message("assistant", text);
     await loadMeetings();
+    $("meetings-notice").textContent = text;
   } finally { $("confirm-meeting").disabled = false; }
 }
 
@@ -897,20 +873,21 @@ $("open-meetings").onclick = async () => {
   try {
     if (!credential && !companySignedIn) await api("bookings/session", {method:"POST"});
     await loadMeetings();
+    if (!$("meeting-start").value) {
+      const start = new Date(Date.now() + 3600000); start.setMinutes(Math.ceil(start.getMinutes() / 30) * 30, 0, 0);
+      const localInput = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0,16);
+      $("meeting-start").value = localInput(start);
+      $("meeting-end").value = localInput(new Date(start.getTime() + 1800000));
+    }
   } catch (error) { $("meetings-notice").textContent = error.message; }
 };
 $("close-meetings").onclick = () => $("meetings-dialog").close();
-$("refresh-muse-source").onclick = async () => {
-  const button = $("refresh-muse-source"); button.disabled = true;
-  $("muse-source-status").textContent = "Reading both public website tables and comparing every cell…";
-  try { await companyJson("integrations/muse/schedules/refresh", {confirmed:true}); await loadMeetings(); await library(); }
-  catch (error) { $("muse-source-status").textContent = error.message; }
-  finally { button.disabled = false; }
-};
 $("check-meeting").onclick = async () => {
   try {
-    const b = meetingBody(); const result = await companyJson(`calendar/resources/${b.resource_id}/availability`, {starts_at:b.starts_at, ends_at:b.ends_at});
-    $("meetings-notice").textContent = result.available ? "Available now. Prepare a booking to continue." : "This calendar is busy. Choose another time.";
+    for (const id of ["meeting-resource", "meeting-start", "meeting-end"]) if (!$(id).reportValidity()) return;
+    const b = {resource_id:$("meeting-resource").value, starts_at:new Date($("meeting-start").value).toISOString(), ends_at:new Date($("meeting-end").value).toISOString()};
+    const result = await companyJson(`calendar/resources/${b.resource_id}/availability`, {starts_at:b.starts_at, ends_at:b.ends_at});
+    $("meetings-notice").textContent = result.available ? "Available now. Review your request to continue." : "This calendar is busy. Choose another time.";
   } catch (error) { $("meetings-notice").textContent = error.message; }
 };
 $("meeting-form").onsubmit = async event => {
@@ -924,24 +901,13 @@ $("meeting-form").onsubmit = async event => {
     b.idempotency_key = meetingDraftKey;
     const proposal = await companyJson("bookings/proposals", b);
     if (epoch !== sessionEpoch) return;
+    await loadMeetings();
     showMeetingProposal(proposal);
     message("assistant", `Meeting proposal: ${proposal.title}, ${new Date(proposal.starts_at).toLocaleString()} to ${new Date(proposal.ends_at).toLocaleString()}. Use Submit for staff approval in Meetings, or reply yes to submit this request.`);
   } catch (error) { $("meetings-notice").textContent = error.message; }
   finally { button.disabled = false; }
 };
 $("confirm-meeting").onclick = () => confirmPendingMeeting().catch(error => { $("meetings-notice").textContent = error.message; });
-$("resource-form").onsubmit = async event => {
-  event.preventDefault();
-  try {
-    await companyJson("calendar/resources", {name:$("resource-name").value, calendar_id:$("resource-calendar").value, timezone:$("resource-timezone").value});
-    await loadMeetings();
-  } catch (error) { $("meetings-notice").textContent = error.message; }
-};
-$("role-form").onsubmit = async event => {
-  event.preventDefault();
-  try { await companyJson("access/members", {subject:$("role-subject").value.trim(), role:$("role-value").value}, "PUT"); await loadMeetings(); }
-  catch (error) { $("meetings-notice").textContent = error.message; }
-};
 $("close-company-signin").onclick = () => $("company-signin").close();
 $("company-signin-form").onsubmit = async event => {
   event.preventDefault(); const button = event.submitter; button.disabled = true;
@@ -962,6 +928,7 @@ $("company-signin-form").onsubmit = async event => {
     clearPrivateState(); await Promise.all([library(), loadChats()]);
     if (chats.length) await openChat(chats[0].id, true);
     initialized = true; controls();
+    if (new URLSearchParams(location.search).get("signin") === "1" && !companySignedIn) $("signin").click();
     $("notice").textContent = "Upload a file or ask a question about available FAQs.";
     if (authError) {
       const errors = {
@@ -976,3 +943,13 @@ $("company-signin-form").onsubmit = async event => {
     } else if (authReturn.has("auth_success")) $("notice").textContent = "Signed in. Your private documents and meetings are available.";
   } catch (error) { showError(error); }
 })();
+
+$("refresh-meetings").onclick = async () => { try { await loadMeetings(); } catch (e) { $("meetings-notice").textContent = e.message; } };
+
+$("meeting-start").addEventListener("change", () => {
+  const start = new Date($("meeting-start").value), end = new Date($("meeting-end").value);
+  if (Number.isFinite(start.getTime()) && (!Number.isFinite(end.getTime()) || end <= start)) {
+    const next = new Date(start.getTime() + 1800000);
+    $("meeting-end").value = new Date(next.getTime()-next.getTimezoneOffset()*60000).toISOString().slice(0,16);
+  }
+});

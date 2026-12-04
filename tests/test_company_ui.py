@@ -24,17 +24,23 @@ class CompanyBrowserTests(TestCase):
         signed_in = False
         role = "member"
         calendar_writes = []
+        availability_denied = True
+        calendar_resources = [{"id":resource_id, "name":"Test team", "timezone":"Asia/Karachi"}]
 
         def handler(route):
-            nonlocal signed_in
+            nonlocal signed_in, availability_denied
             path = urlsplit(route.request.url).path
             data = None
             if path == "/":
                 return route.fulfill(content_type="text/html", body=(web / "index.html").read_text(encoding="utf-8"))
-            if path in {"/assets/chat.css", "/assets/chat.js"}:
+            if path == "/admin":
+                return route.fulfill(content_type="text/html", body=(web / "admin.html").read_text(encoding="utf-8"))
+            if path in {"/assets/chat.css", "/assets/chat.js", "/assets/admin.css", "/assets/admin.js"}:
                 return route.fulfill(content_type="text/css" if path.endswith("css") else "application/javascript",
                                      body=(web / Path(path).name).read_text(encoding="utf-8"))
-            if path == "/api/config":
+            if path == "/health/ready":
+                data = {"checks":{"postgres":True,"qdrant":True,"files":True}}
+            elif path == "/api/config":
                 data = dict(version="test", guest_uploads_enabled=True, uploads_enabled=True,
                             private_uploads_enabled=True, auth_provider="supabase", calendar_enabled=True,
                             guest_booking_requests_enabled=True)
@@ -60,8 +66,14 @@ class CompanyBrowserTests(TestCase):
             elif path == "/api/integrations/muse/schedules":
                 data = {"enabled":False,"sources":[]}
             elif path == "/api/calendar/resources":
-                data = {"enabled":True, "resources":[{"id":resource_id, "name":"Test team", "timezone":"Asia/Karachi"}]}
+                if route.request.method == "POST":
+                    body = route.request.post_data_json
+                    calendar_resources[:] = [{"id":resource_id,"name":body["name"],"timezone":body["timezone"]}]
+                data = {"enabled":True, "resources":calendar_resources}
             elif path.endswith("/availability"):
+                if availability_denied:
+                    availability_denied = False
+                    return route.fulfill(status=403, content_type="application/json", body=json.dumps({"detail":"Permission check failed"}))
                 data = {"available":True}
             elif path == "/api/bookings":
                 data = {"bookings":list(proposal.values())}
@@ -93,6 +105,14 @@ class CompanyBrowserTests(TestCase):
                 page.route("**/*", handler)
                 page.goto("http://localhost/")
                 expect(page.locator("#send")).to_be_enabled()
+                page.goto("http://localhost/admin")
+                expect(page.locator("#admin-gate")).to_be_visible()
+                expect(page.locator("#admin-content")).to_be_hidden()
+                expect(page.get_by_role("link", name="Company sign-in", exact=True)).to_have_attribute("href", "/?signin=1")
+                page.get_by_role("link", name="Company sign-in", exact=True).click()
+                expect(page.locator("#company-signin")).to_be_visible()
+                page.locator("#close-company-signin").click()
+                page.goto("http://localhost/")
                 page.locator("#signin").click()
                 page.locator("#company-email").fill("synthetic@example.test")
                 page.locator("#send-company-link").click()
@@ -111,31 +131,51 @@ class CompanyBrowserTests(TestCase):
                 page.locator("#meeting-start").fill(start.strftime("%Y-%m-%dT%H:%M"))
                 page.locator("#meeting-end").fill((start+timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M"))
                 page.locator("#check-meeting").click()
+                expect(page.locator("#meetings-notice")).to_contain_text("Permission check failed")
+                expect(page.locator("#signout")).to_be_visible()
+                expect(page.locator("#meeting-title")).to_have_value("Test meeting")
+                page.locator("#check-meeting").click()
                 expect(page.locator("#meetings-notice")).to_contain_text("Available now")
                 page.locator("#meeting-form button[type=submit]").click()
                 expect(page.locator("#meeting-proposal")).to_be_visible()
+                expect(page.locator("#my-bookings")).to_contain_text("Test meeting")
+                expect(page.locator("#my-bookings")).to_contain_text("Draft")
                 self.assertFalse(writes)
                 page.locator("#close-meetings").click()
                 page.locator("#question").fill("yes, let's do it")
                 page.locator("#question").press("Enter")
                 expect(page.locator("#messages")).to_contain_text("Request submitted for staff approval")
                 self.assertEqual(writes, [{"confirmed":True}])
+                expect(page.locator("#my-bookings")).to_contain_text("Awaiting staff approval")
+                page.reload()
+                page.locator("#open-meetings").click()
+                expect(page.locator("#my-bookings")).to_contain_text("Test meeting")
+                expect(page.locator("#my-bookings")).to_contain_text("Awaiting staff approval")
+                page.locator("#close-meetings").click()
                 self.assertFalse(calendar_writes)
                 denied_id = str(uuid4())
                 proposal[denied_id] = {**proposal[booking_id], "id":denied_id, "title":"Denied request"}
+                calendar_resources.clear()
                 role = "admin"
                 page.reload()
                 expect(page.locator("#signout")).to_be_visible()
                 page.locator("#open-meetings").click()
-                page.locator("#company-admin-tools summary").click()
+                page.locator("#admin-portal-link").click()
+                expect(page.locator("#admin-content")).to_be_visible()
+                expect(page.locator("#calendar-connection")).to_contain_text("One more step")
+                page.locator("#resource-name").fill("GSME team")
+                page.locator("#resource-calendar").fill("test@group.calendar.google.com")
+                page.locator("#resource-form button").click()
+                expect(page.locator("#admin-notice")).to_contain_text("Calendar saved")
+                expect(page.locator("#calendar-list")).to_contain_text("GSME team")
                 page.on("dialog", lambda dialog: dialog.accept())
                 page.get_by_role("button", name="Approve", exact=True).first.click()
-                expect(page.locator("#meetings-notice")).to_contain_text("Approved and confirmed")
+                expect(page.locator("#admin-notice")).to_contain_text("Approved and confirmed")
                 page.get_by_role("button", name="Deny", exact=True).click()
-                expect(page.locator("#meetings-notice")).to_contain_text("Request denied")
+                expect(page.locator("#admin-notice")).to_contain_text("Request denied")
                 self.assertEqual(calendar_writes,[booking_id])
                 self.assertEqual(proposal[denied_id]["state"],"denied")
-                page.locator("#close-meetings").click()
+                page.goto("http://localhost/")
                 page.locator("#signout").click()
                 expect(page.locator("#my-bookings")).to_be_empty()
                 expect(page.locator("#meeting-title")).to_have_value("")
@@ -154,7 +194,7 @@ class CompanyBrowserTests(TestCase):
                 self.assertEqual(proposal[booking_id]["state"],"pending_approval")
                 self.assertEqual(calendar_writes,[booking_id])
                 page.locator("#close-meetings").click()
-                page.goto("http://localhost/#error=access_denied&error_code=otp_expired&error_description=PRIVATE")
+                page.goto("http://localhost/?expired=1#error=access_denied&error_code=otp_expired&error_description=PRIVATE")
                 expect(page.locator("#company-signin-notice")).to_contain_text("invalid, expired, already used")
                 self.assertEqual(page.evaluate("location.hash"), "")
                 self.assertNotIn("PRIVATE", page.locator("#company-signin-notice").inner_text())

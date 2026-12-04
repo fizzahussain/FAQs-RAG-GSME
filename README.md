@@ -614,7 +614,42 @@ Cohere minimum score still blocks recovery instead of silently relaxing the gate
 New document embedding/indexing still requires working Cohere quota.
 
 If Meetings has no calendar/time controls, an administrator must register a
-booking resource: sign in, open Meetings > Company administration > Add booking
+booking resource: sign in, open Admin portal > Calendar setup > Add or update a booking
 calendar, enter its name, dedicated Calendar ID and timezone, then Save calendar.
 OAuth credentials enable the provider but do not register a booking resource.
 Guests can then submit requests for staff approval.
+
+### Company admin portal and meeting requests
+
+The company administration portal is served at `/admin` by the existing
+`gsme-muse` web service; deploy the latest `dev` commit normally. It uses the
+same verified company session as chat. The page shell contains no private data;
+all calendar, membership and approval APIs continue enforcing the Admin role.
+Calendar setup, approvals, staff access and service status live here, separately
+from the customer booking form. No new Render service, database or disk is needed.
+
+Sign in on the chat page, then select Admin portal. Bootstrap administrators still
+use exact subjects in `GSME_COMPANY_ADMIN_SUBJECTS`; an existing administrator can
+assign other invited accounts through Team access using a Supabase User UID.
+An empty explicit-member list does not remove bootstrap admin access. An admin
+cannot change their own access or approve their own meeting requests.
+
+Register the organizer's dedicated Calendar ID under Calendar setup. Existing
+OAuth credentials remain in Render environment variables; no credentials belong
+in the portal. A configured provider is not proof that the calendar is saved or
+that Google will accept an event; availability and approval verify Google responses.
+
+Visitors choose a time, review a persisted draft, then explicitly submit it for
+staff approval. Drafts expire after ten minutes; submitted requests remain in the
+request list. Refresh status reloads persisted requests without clearing the form.
+A permission-denied response no longer clears the signed-in view. Browser-owned
+guest requests and company-account requests are distinct; signing in changes which
+request list is displayed. No anonymous-to-company ownership transfer is inferred.
+
+The existing advanced document operator console stays at `/operator/admin`, enabled
+by `GSME_HOSTED_ADMIN_ENABLED=yes`. It retains its separate HTTP Basic operator gate
+(`operator` and the server-owned `GSME_REVIEW_AUTH_TOKEN`); company Admin membership
+does not grant global document-operator privileges. The company portal links to it.
+Do not deploy the local console as an unprotected public service or move to the
+optional separated Blueprint. The current services remain web app + hourly collector,
+existing PostgreSQL + external Qdrant + web-service disk mounted at `/var/data`.

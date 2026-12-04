@@ -468,6 +468,11 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
     def home():
         return FileResponse(web / "index.html")
 
+    @app.get("/admin", include_in_schema=False)
+    def company_admin_portal():
+        # Public shell only; every data/action endpoint enforces server-owned roles.
+        return FileResponse(web / "admin.html")
+
     @app.get("/health/live", include_in_schema=False)
     def live():
         return {"status": "alive", "version": __version__}
