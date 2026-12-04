@@ -245,7 +245,7 @@ class CompanySecurityTests(TestCase):
         roles = CompanyRoles(store, "t")
         principal = Principal("supabase:" + str(uuid4()))
         db.execute.return_value.fetchone.return_value = None
-        self.assertEqual(roles.role(principal), "member")
+        self.assertEqual(roles.role(principal), "disabled")
         with patch.dict(os.environ, {"GSME_COMPANY_ADMIN_SUBJECTS": principal.subject}):
             self.assertEqual(roles.role(principal), "admin")
             db.execute.return_value.fetchone.return_value = {"role": "disabled"}
@@ -265,7 +265,7 @@ class CompanySecurityTests(TestCase):
                 with self.assertRaises(InvalidIdentity):
                     auth.principal("token")
         with patch.object(auth, "_request") as request:
-            auth.send_code("invited@example.test")
+            auth.send_link("invited@example.test", "https://muse.example/api/auth/callback", "challenge")
             self.assertFalse(request.call_args.kwargs["body"]["create_user"])
 
     def test_guest_and_viewer_cannot_execute_booking_commands(self):
@@ -288,6 +288,35 @@ class CompanySecurityTests(TestCase):
         with patch.object(provider, "_request", return_value={"calendars":{"cal":{"errors":[{"reason":"notFound"}]}}}):
             with self.assertRaises(CalendarUnavailable):
                 provider.busy("cal", datetime.now(timezone.utc), datetime.now(timezone.utc)+timedelta(hours=1))
+
+    def test_google_refresh_is_cached_and_invalid_credentials_fail_closed(self):
+        provider = GoogleCalendar()
+        provider.client_id, provider.client_secret, provider.refresh_token = "client", "secret", "refresh"
+        response = httpx.Response(200, json={"access_token":"synthetic-access", "expires_in":3600},
+                                  request=httpx.Request("POST", "https://oauth2.googleapis.com/token"))
+        with patch("httpx.Client") as client:
+            post = client.return_value.__enter__.return_value.post
+            post.return_value = response
+            self.assertEqual(provider._access_token(), "synthetic-access")
+            self.assertEqual(provider._access_token(), "synthetic-access")
+            self.assertEqual(post.call_count, 1)
+            self.assertEqual(post.call_args.kwargs["data"]["grant_type"], "refresh_token")
+            provider._expiry = 0
+            post.return_value = httpx.Response(400, json={"error":"invalid_grant"}, request=response.request)
+            with self.assertRaises(CalendarUnavailable):
+                provider._access_token()
+        provider.refresh_token = ""
+        with self.assertRaises(CalendarUnavailable):
+            provider._access_token()
+
+    def test_failed_or_mismatched_google_creation_never_confirms_booking(self):
+        fixture = BookingUnitTests()
+        fixture.setUp()
+        result = fixture.service.propose(fixture.owner, fixture.proposal())
+        with patch.object(fixture.provider, "create", return_value={"id":"wrong-event"}):
+            with self.assertRaises(CalendarUnavailable):
+                fixture.service.confirm(fixture.owner, result["id"])
+        self.assertEqual(fixture.store.rows[result["id"]]["state"], "creating")
 
     def test_google_transport_uses_stable_private_event_without_attendee_emails(self):
         provider = GoogleCalendar()

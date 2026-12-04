@@ -214,16 +214,84 @@ databases must be migrated/backed up before switching endpoints; changing a URL
 does not transfer documents, vectors or files. Qdrant and the Render artifact
 disk continue to serve their existing roles.
 
-For optional Supabase sign-in, set `GSME_SUPABASE_URL` and
-`GSME_SUPABASE_PUBLISHABLE_KEY` in Render. Disable public signup in Supabase Auth,
-invite company users, and put `{{ .Token }}` in the email OTP template. The app
-offers Send sign-in code → enter code. Tokens are held in browser memory and
-verified through Supabase Auth's user endpoint on each request; a refresh/reload
-or expiration requires sign-in again. Company content stays persisted under the
-same verified subject. User-editable metadata never grants roles. When Supabase
-Auth is configured it is the active sign-in provider; existing Google-owned
-uploads keep their original owner and are not reassigned by matching an email.
-No Supabase service-role key is required by the browser or these Auth endpoints.
+For Supabase sign-in, keep the existing `GSME_SUPABASE_URL` and
+`GSME_SUPABASE_PUBLISHABLE_KEY`. Keep Supabase's default magic-link email template;
+no SMTP or template change is required by the application flow. Disable public
+signup in Authentication settings. In Authentication > URL Configuration set:
+
+- Site URL: `https://gsme-muse.onrender.com/`
+- Redirect URLs: `https://gsme-muse.onrender.com/api/auth/callback` (exact match).
+- For local testing, also allow `http://127.0.0.1:8020/api/auth/callback` and use
+  that exact origin in local `GSME_HOSTED_ORIGIN`. Request and open the link using
+  the same browser, browser profile and application origin.
+
+Invite the company email in Supabase Auth. Before the first sign-in, copy its
+**User UID** from Authentication > Users and set
+`GSME_COMPANY_ADMIN_SUBJECTS=supabase:<that-UUID>` on Render and locally. Preserve
+any existing comma-separated administrator subjects. Restart the app after an
+environment change. Subsequent users need an explicit `viewer`, `member` or
+`admin` entry assigned by an administrator in Meetings > Company administration.
+An explicit `disabled` entry overrides bootstrap admins. Unknown Supabase
+subjects receive no company access, including through bearer-token requests.
+Google Workspace's existing domain-verified default member behavior is retained.
+
+The browser submits its email to `POST /api/auth/link` (`/api/auth/code` remains
+an alias). The backend sends `/auth/v1/otp` with `create_user=false`, an S256 PKCE
+challenge and the fixed server-configured redirect URL. A short-lived, HttpOnly,
+SameSite=Lax cookie holds the random verifier. Supabase's email link verifies at
+its own `GET /auth/v1/verify` endpoint, then redirects to the app callback with a
+single-use authorization code. The backend exchanges the code plus verifier at
+`/auth/v1/token?grant_type=pkce`, verifies the returned access token through
+Supabase `/auth/v1/user`, constructs `Principal("supabase:" + verified_user_id)`,
+and checks the server-owned company role. Browser email and user metadata never
+grant access. The numeric-code `/api/auth/verify` flow has been retired.
+
+The app then issues a random, HttpOnly session cookie (Secure and host-only on
+HTTPS) with a fixed seven-day lifetime. Only its SHA-256 digest, tenant, verified
+subject and expiration are stored in the existing PostgreSQL service. Additive
+migration 016 creates a separate RLS-protected company-session table because the
+existing guest table only accepts unique `guest:` subjects. It changes no guest
+sessions, documents, evidence or infrastructure. Startup already runs migrations.
+Supabase access/refresh tokens are discarded after login and never enter browser
+storage. Company roles are checked on every request, so changing a company role
+to `disabled` immediately revokes access. Disable users in the app's company roles
+to revoke these application sessions; Supabase-only account changes do not revoke
+an already issued app session before its seven-day expiry. Reloads retain the
+session. Logout deletes the server session and cookie. Writes require the exact
+Origin and browser session header. Local/Render launchers disable raw Uvicorn
+access logs to avoid recording callback codes; structured app logs contain route
+names and status codes without URL queries, emails or tokens.
+
+The previous app expected a numeric code while Supabase sent a magic link; it
+had no callback/session handling. Its adapter also translated Supabase HTTP 429
+into generic HTTP 503. New HTTP 429 responses retain a bounded `Retry-After`;
+provider failures/missing configuration return safe 503 messages. Log events
+`auth.supabase.response` identify the upstream status/operation without credentials.
+Unexpected API redirects are errors; the email verification endpoint's redirect
+is normal. Invalid, expired, replayed or wrong-browser callbacks produce a useful
+message and clear the verifier. Legacy invitation/implicit fragments are cleared
+without accepting their tokens; request a fresh link through Company Sign In.
+The original incident's exact 503 cannot be proven without its historical logs:
+rate limits, missing configuration, network/provider failures and invalid upstream
+JSON all had generic handling. A 401 from `/api/access/me` before login is normal;
+readiness health does not check authentication or email delivery.
+
+**Default email delivery limitation:** Supabase restricts its built-in email
+service to organization team addresses and currently two messages per hour across
+the project. An Auth invitation alone does not make an address an organization
+team member. Check delivery eligibility for `fizza.hussain@gsme.com`; the app cannot
+bypass that provider restriction. Do not grant organization privileges merely to
+serve arbitrary workspace users. Without SMTP, this flow is usable for eligible
+team addresses within the built-in limits, not unrestricted company email delivery.
+Sources: [Supabase SMTP](https://supabase.com/docs/guides/auth/auth-smtp),
+[redirects](https://supabase.com/docs/guides/auth/redirect-urls), and
+[PKCE](https://supabase.com/docs/guides/auth/sessions/pkce-flow).
+
+No JavaScript Supabase SDK is needed: the existing Python adapter implements the
+same documented Auth REST flow and keeps credentials out of JavaScript. When
+Supabase is configured it remains the active sign-in provider. Existing
+Google-owned uploads retain their original owner; emails never reassign ownership.
+No Supabase service-role key is required.
 
 ### Connect Google Calendar
 
@@ -238,8 +306,8 @@ No Supabase service-role key is required by the browser or these Auth endpoints.
    `GSME_CALENDAR_REFRESH_TOKEN` to the saved token and configure the same client
    ID/secret. Refresh tokens from Google's external testing mode may expire and
    require reconnection; configure the consent screen for the real deployment.
-4. Sign in to Muse, read `/api/access/me`, and configure that exact subject as a
-   bootstrap administrator. Restart, open Meetings → Company administration and
+4. Bootstrap the administrator using the Supabase User UID as described above,
+   sign in to Muse, and open Meetings → Company administration and
    add the dedicated calendar ID (Calendar settings → Integrate calendar), a name
    and timezone. The organizer must have access to it. Availability will fail
    closed if the ID or access is wrong.
@@ -247,6 +315,62 @@ No Supabase service-role key is required by the browser or these Auth endpoints.
    Google Calendar, retry its confirmation, attempt an overlap from a second user,
    then cancel it. These live checks need configured credentials; automated tests
    use a synthetic calendar and never create Google events or send invitations.
+
+Read-only connectivity check (no emails or event writes):
+
+```powershell
+cd "D:\Desktop\GSME\RAG CODE"
+.\.venv\Scripts\python.exe tools/check_company_integrations.py
+.\.venv\Scripts\python.exe tools/check_company_integrations.py --calendar-id "YOUR_DEDICATED_CALENDAR_ID"
+```
+
+On 2026-12-04 the existing local refresh-token file and matching local OAuth
+credentials successfully refreshed a Google access token and queried primary
+calendar free/busy. Do not overwrite this working credential or rerun consent
+unless choosing a different organizer/client or reconnecting a rejected token.
+A successful refresh does not identify the Cloud client's application type or
+prove which account/calendar the operator intended. Confirm the client is Desktop
+in Google Cloud and that the signed-in organizer is the intended account. If a
+new client/organizer is required, preserve the existing token file privately,
+configure the matching ID/secret locally, then run the existing local-only OAuth
+helper. Never run interactive OAuth on Render or paste credentials into chat.
+
+For Render, privately copy the existing local `GSME_CALENDAR_CLIENT_ID`,
+`GSME_CALENDAR_CLIENT_SECRET` and the token file contents into the corresponding
+`GSME_CALENDAR_REFRESH_TOKEN` secret. `GSME_CALENDAR_REFRESH_TOKEN_FILE` is only a
+local alternative; Render must not point at a Windows path. These credentials
+must all belong to the same OAuth client. No Calendar ID/timezone environment
+variables exist: add them as a booking resource in company administration, using
+the explicit Calendar settings > Integrate calendar ID (not `primary`) and
+`Asia/Karachi`. Set that timezone on the dedicated Google calendar too.
+
+Deploy the reviewed `dev` changes through the existing single-service Render
+Blueprint after setting the administrator subject and Supabase callback URL.
+Keep `GSME_HOSTED_ORIGIN=https://gsme-muse.onrender.com` (no trailing slash), the
+existing tenant, database, Qdrant, disk and hourly collector settings. No new
+infrastructure service or switch to `render.separated.yaml` is needed. Startup
+applies migration 016. Confirm readiness, request **one** fresh sign-in link and
+verify sign-in, reload and logout. Then configure the dedicated booking resource
+and perform the synthetic booking/conflict/cancellation checks above. Local
+changes and mocked tests do not establish that production sign-in works.
+
+The 2026-12-04 read-only production probe returned HTTP 200 with PostgreSQL,
+Qdrant and files healthy. Supabase's public settings endpoint reported email
+login enabled and `disable_signup=false`; disable signup manually in its dashboard.
+The probe sent no email and created no event. Dedicated calendar identity,
+Render credential parity, deployment, real email sign-in and real event creation
+remain rollout checks. The local test suite uses mocked provider responses;
+real PostgreSQL tests require an isolated test database and are skipped otherwise.
+
+Implementation validation on 2026-12-04: with `GSME_TEST_BROWSER=yes`,
+`python -m pytest -q` completed with **434 passed, 63 skipped, 151 subtests passed**
+and two dependency deprecation warnings. This includes the synthetic Edge sign-in,
+reload, booking and logout test. Skips include tests requiring isolated services
+or unavailable fixtures; this is not live RAG/upload or production sign-in proof.
+Focused Ruff checks pass with FastAPI's existing dependency-default pattern
+excluded (`--ignore B008`); `git diff --check` passes. Render and Supabase plugins
+are disabled by the workspace administrator, so dashboard changes and deployment
+were not performed through those integrations.
 
 Event creation currently makes a private organizer-calendar entry. Attendee
 invitation emails, Google Meet links, recurring meetings, email notifications and

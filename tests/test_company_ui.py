@@ -21,8 +21,10 @@ class CompanyBrowserTests(TestCase):
         resource_id, booking_id = str(uuid4()), str(uuid4())
         proposal = {}
         writes, errors = [], []
+        signed_in = False
 
         def handler(route):
+            nonlocal signed_in
             path = urlsplit(route.request.url).path
             data = None
             if path == "/":
@@ -36,13 +38,14 @@ class CompanyBrowserTests(TestCase):
             elif path == "/api/session":
                 data = {"status":"ready"}
             elif path == "/api/documents":
-                data = {"documents":[], "has_more":False, "signed_in":False, "browser_workspace":True}
+                data = {"documents":[], "has_more":False, "signed_in":signed_in, "browser_workspace":True}
             elif path == "/api/chats":
                 data = {"chats":[], "history_enabled":True}
-            elif path == "/api/auth/code":
-                data = {"message":"Synthetic sign-in code sent"}
-            elif path == "/api/auth/verify":
-                data = {"access_token":"synthetic-access", "expires_in":3600}
+            elif path == "/api/auth/link":
+                data = {"message":"Synthetic sign-in link sent"}
+            elif path == "/api/auth/logout":
+                signed_in = False
+                data = {"message":"Signed out"}
             elif path == "/api/access/me":
                 data = {"subject":"supabase:"+str(uuid4()), "role":"member"}
             elif path == "/api/calendar/resources":
@@ -73,10 +76,13 @@ class CompanyBrowserTests(TestCase):
                 expect(page.locator("#send")).to_be_enabled()
                 page.locator("#signin").click()
                 page.locator("#company-email").fill("synthetic@example.test")
-                page.locator("#send-company-code").click()
+                page.locator("#send-company-link").click()
                 expect(page.locator("#company-signin-notice")).to_contain_text("sent")
-                page.locator("#company-code").fill("123456")
-                page.locator("#company-signin-form button[type=submit]").click()
+                # Backend callback/security is exercised in test_magic_link.
+                signed_in = True
+                page.goto("http://localhost/?returned=1#auth_success=1")
+                expect(page.locator("#signout")).to_be_visible()
+                page.reload()
                 expect(page.locator("#signout")).to_be_visible()
                 page.locator("#question").fill("Book a meeting")
                 page.locator("#question").press("Enter")
@@ -98,6 +104,10 @@ class CompanyBrowserTests(TestCase):
                 page.locator("#signout").click()
                 expect(page.locator("#my-bookings")).to_be_empty()
                 expect(page.locator("#meeting-title")).to_have_value("")
+                page.goto("http://localhost/#error=access_denied&error_code=otp_expired&error_description=PRIVATE")
+                expect(page.locator("#company-signin-notice")).to_contain_text("invalid, expired, already used")
+                self.assertEqual(page.evaluate("location.hash"), "")
+                self.assertNotIn("PRIVATE", page.locator("#company-signin-notice").inner_text())
                 self.assertFalse(errors, errors)
             finally:
                 browser.close()

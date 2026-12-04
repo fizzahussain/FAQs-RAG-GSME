@@ -46,6 +46,7 @@ from gsme_rag.version import __version__
 from .access import AccessStore, Principal
 from .identity import google_principal, IdentityUnavailable, InvalidIdentity
 from .sessions import browser_principal, create_browser_session, SESSION_SECONDS
+from .sessions import company_cookie, company_principal
 from .history import ChatHistory, source_keys
 from .streaming import answer_stream
 from .supabase import SupabaseAuth
@@ -379,6 +380,17 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
         rate("ip:" + (request.client.host if request.client else "unknown"), 120)
         value = request.headers.get("authorization")
         if not value:
+            company_token = request.cookies.get(company_cookie(hosted.origin))
+            if company_token:
+                if request.method not in {"GET", "HEAD"} and (
+                        request.headers.get("x-gsme-session") != "1"
+                        or request.headers.get("origin") != hosted.origin):
+                    raise HTTPException(403, "Same-origin browser workspace header required")
+                principal = company_principal(store, hosted.tenant, company_token)
+                if principal is None:
+                    raise HTTPException(401, "Company session expired. Sign in again.")
+                company_roles.require(principal, "viewer", "member", "admin")
+                return principal
             token = request.cookies.get(session_cookie) if hosted.guest_uploads else None
             if token:
                 # A custom header plus SameSite=Strict prevents other sites from
@@ -398,8 +410,8 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
             principal = verifier(value[7:])
             if not isinstance(principal, Principal) or not principal.subject:
                 raise InvalidIdentity("Invalid sign-in credential")
-            if principal.company_signed_in and company_roles.role(principal) == "disabled":
-                raise HTTPException(403, "Company account disabled")
+            if principal.company_signed_in:
+                company_roles.require(principal, "viewer", "member", "admin")
             return principal
         except IdentityUnavailable:
             raise HTTPException(503, "Company sign-in is not configured") from None
@@ -418,7 +430,7 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
         emit("calendar.unavailable", level=40, error_type=type(error).__name__)
         return JSONResponse({"detail": str(error)}, status_code=503)
 
-    app.include_router(company_router(store, hosted.tenant, identity, calendar_provider, auth, rate))
+    app.include_router(company_router(store, hosted.tenant, identity, calendar_provider, auth, rate, hosted.origin))
 
     @app.post("/internal/muse/schedules", include_in_schema=False)
     async def publish_collected_schedules(request: Request):
@@ -1054,7 +1066,8 @@ def main():
     app = create_hosted_app(settings, store=store)
     # Use a TLS reverse proxy. Never change the local admin's loopback boundary.
     uvicorn.run(app, host="127.0.0.1", port=int(os.getenv("GSME_HOSTED_PORT", "8020")),
-                proxy_headers=True, forwarded_allow_ips=os.getenv("GSME_TRUSTED_PROXY_IPS", "127.0.0.1"))
+                access_log=False, proxy_headers=True,
+                forwarded_allow_ips=os.getenv("GSME_TRUSTED_PROXY_IPS", "127.0.0.1"))
 
 
 if __name__ == "__main__":

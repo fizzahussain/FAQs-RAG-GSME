@@ -27,7 +27,8 @@ def main():
     import uvicorn
 
     uvicorn.run("gsme_rag.hosted.deploy:create_app", factory=True, host="0.0.0.0",
-                port=int(os.getenv("PORT", "10000")), workers=1, proxy_headers=True,
+                # Structured app logs omit query strings (PKCE callback codes).
+                port=int(os.getenv("PORT", "10000")), workers=1, proxy_headers=True, access_log=False,
                 forwarded_allow_ips=os.getenv("GSME_TRUSTED_PROXY_IPS", "127.0.0.1"))
 
 

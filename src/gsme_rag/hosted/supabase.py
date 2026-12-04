@@ -1,13 +1,21 @@
 """Supabase Auth adapter. The Auth server verifies tokens; metadata cannot grant roles."""
 
 import os
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from uuid import UUID
 
 import httpx
 
+from gsme_rag.observability import emit
+
 from .access import Principal
-from .identity import InvalidIdentity, IdentityUnavailable
+from .identity import IdentityUnavailable, InvalidIdentity
+
+
+class SignInRateLimited(IdentityUnavailable):
+    def __init__(self, retry_after=3600):
+        self.retry_after = retry_after
+        super().__init__("Email sign-in limit reached. Wait before requesting another link.")
 
 
 class SupabaseAuth:
@@ -32,9 +40,24 @@ class SupabaseAuth:
         try:
             with httpx.Client(timeout=10, follow_redirects=False) as client:
                 result = client.request(method, self.url + "/auth/v1/" + path, headers=headers, json=body)
-            if result.status_code == 429 or result.status_code >= 500:
+            emit("auth.supabase.response", operation=path.split("?")[0], status=result.status_code)
+            if result.status_code == 429:
+                retry = result.headers.get("Retry-After", "3600")
+                raise SignInRateLimited(min(86400, max(1, int(retry))) if retry.isdigit() else 3600)
+            if result.status_code >= 500:
                 raise IdentityUnavailable("Sign-in service temporarily unavailable")
+            if 300 <= result.status_code < 400:
+                raise IdentityUnavailable("Unexpected sign-in service redirect")
             if result.status_code >= 400:
+                if path.startswith("otp"):
+                    # Do not disclose whether a particular email exists.
+                    try:
+                        error_body = result.json()
+                        code = error_body.get("error_code") or error_body.get("code", "")
+                    except (ValueError, AttributeError):
+                        code = ""
+                    if code in {"email_address_not_authorized", "email_provider_disabled", "captcha_failed"}:
+                        raise IdentityUnavailable("Email sign-in configuration needs operator attention")
                 raise InvalidIdentity("Sign-in could not be verified")
             data = result.json()
             if not isinstance(data, dict):
@@ -57,18 +80,21 @@ class SupabaseAuth:
             raise InvalidIdentity("Invalid user identity") from None
         return Principal("supabase:" + subject)
 
-    def send_code(self, email):
+    def send_link(self, email, redirect, challenge):
         # Users are invited in Supabase first; public self-registration is off.
         try:
-            self._request("POST", "otp", body={"email": email, "create_user": False})
+            self._request("POST", "otp?" + urlencode({"redirect_to": redirect}),
+                          body={"email": email, "create_user": False,
+                                "code_challenge": challenge, "code_challenge_method": "s256"})
         except InvalidIdentity:
             # Keep the public response identical for invited/unknown addresses.
             return
 
-    def verify_code(self, email, code):
-        result = self._request("POST", "verify", body={"email": email, "token": code, "type": "email"})
+    def exchange(self, code, verifier):
+        result = self._request("POST", "token?grant_type=pkce",
+                               body={"auth_code": code, "code_verifier": verifier})
         token = result.get("access_token")
         if not token:
-            raise InvalidIdentity("Code expired or invalid")
-        self.principal(token)
-        return {"access_token": token, "expires_in": result.get("expires_in", 3600)}
+            raise InvalidIdentity("Sign-in link expired or invalid")
+        # Never trust the user object or metadata returned by the browser.
+        return self.principal(token)

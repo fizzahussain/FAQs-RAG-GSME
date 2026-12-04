@@ -19,7 +19,10 @@ class CompanyRoles:
         if row:
             return row["role"]
         admins = {s.strip() for s in os.getenv("GSME_COMPANY_ADMIN_SUBJECTS", "").split(",") if s.strip()}
-        return "admin" if principal.subject in admins else "member"
+        if principal.subject in admins:
+            return "admin"
+        # A Supabase project account alone is not company workspace membership.
+        return "disabled" if principal.subject.startswith("supabase:") else "member"
 
     def require(self, principal, *allowed):
         role = self.role(principal)

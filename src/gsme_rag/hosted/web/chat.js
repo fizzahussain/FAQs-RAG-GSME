@@ -1,6 +1,11 @@
 "use strict";
 const $ = id => document.getElementById(id);
 let credential = "", config = {}, busy = false, uploadBusy = false, initialized = false;
+let companySignedIn = false;
+// Old implicit/invitation links are never accepted as browser credentials.
+const authReturn = new URLSearchParams(location.hash.slice(1));
+const authError = authReturn.get("auth_error") || (authReturn.has("error") || authReturn.has("access_token") ? "invalid_link" : "");
+if (location.hash) history.replaceState(null, "", location.pathname + location.search);
 // Old requests must not repopulate private content after an identity change.
 let sessionEpoch = 0;
 let previewEpoch = 0, previewUrl = "";
@@ -207,8 +212,8 @@ async function api(path, options = {}) {
   if (!["GET", "HEAD"].includes(options.method || "GET")) headers.set("X-GSME-Session", "1");
   const response = await fetch("/api/" + path, {...options, headers, credentials: "same-origin"});
   if (!response.ok) {
-    if (response.status === 401 && credential && credential === requestCredential) {
-      credential = ""; sessionEpoch++; clearPrivateState();
+    if ([401, 403].includes(response.status) && (credential || companySignedIn) && credential === requestCredential) {
+      credential = ""; companySignedIn = false; sessionEpoch++; clearPrivateState();
     }
     let body; try { body = await response.json(); } catch {}
     const reference = response.headers.get("X-GSME-Request-ID");
@@ -380,6 +385,9 @@ async function library() {
   clearTimeout(libraryTimer);
   const epoch = sessionEpoch, result = await (await api("documents")).json();
   if (epoch !== sessionEpoch) return;
+  companySignedIn = Boolean(result.signed_in);
+  $("signout").hidden = !companySignedIn;
+  $("signin").hidden = companySignedIn || !config.private_uploads_enabled;
   const selected = $("scope").value;
   $("documents").replaceChildren(); $("document-links").replaceChildren();
   const names = result.documents.map(doc => doc.source_file);
@@ -728,7 +736,7 @@ $("ask").onsubmit = async event => {
 
 $("upload").onsubmit = async event => {
   event.preventDefault(); if (!initialized || uploadBusy) return;
-  if (!credential && !config.guest_uploads_enabled) { showError(new Error("Sign in to enable document uploads.")); return; }
+  if (!credential && !companySignedIn && !config.guest_uploads_enabled) { showError(new Error("Sign in to enable document uploads.")); return; }
   const file = $("file").files[0]; if (!file) return;
   if (file.size > 20 * 1024 * 1024) { showError(new Error("Choose a file no larger than 20 MiB.")); return; }
   const epoch = sessionEpoch, form = new FormData(); form.append("file", file);
@@ -744,8 +752,10 @@ $("upload").onsubmit = async event => {
   finally { uploadBusy = false; controls(); if (epoch === sessionEpoch) library().catch(showError); }
 };
 
-$("signout").onclick = () => {
-  credential = ""; sessionEpoch++; clearPrivateState();
+$("signout").onclick = async () => {
+  try { if (config.auth_provider === "supabase") await api("auth/logout", {method: "POST"}); }
+  catch (error) { showError(error); return; }
+  credential = ""; companySignedIn = false; sessionEpoch++; clearPrivateState();
   $("notice").textContent = "Signed out. Private conversation and document lists were cleared.";
   Promise.all([library(), loadChats()]).catch(showError);
 };
@@ -842,7 +852,7 @@ async function confirmPendingMeeting() {
 
 $("open-meetings").onclick = async () => {
   if (!config.private_uploads_enabled) { $("notice").textContent = "The operator needs to configure company sign-in before meetings are available."; return; }
-  if (!credential) { $("notice").textContent = "Sign in to book or view meetings."; $("signin").click(); return; }
+  if (!credential && !companySignedIn) { $("notice").textContent = "Sign in to book or view meetings."; $("signin").click(); return; }
   $("meetings-dialog").showModal(); $("meetings-notice").textContent = "Loading your meetings…";
   try { await loadMeetings(); } catch (error) { $("meetings-notice").textContent = error.message; }
 };
@@ -890,20 +900,11 @@ $("role-form").onsubmit = async event => {
   catch (error) { $("meetings-notice").textContent = error.message; }
 };
 $("close-company-signin").onclick = () => $("company-signin").close();
-$("send-company-code").onclick = async () => {
-  const button = $("send-company-code"); button.disabled = true;
-  try { const r = await companyJson("auth/code", {email:$("company-email").value.trim()}); $("company-signin-notice").textContent = r.message; }
-  catch (error) { $("company-signin-notice").textContent = error.message; }
-  finally { button.disabled = false; }
-};
 $("company-signin-form").onsubmit = async event => {
   event.preventDefault(); const button = event.submitter; button.disabled = true;
   try {
-    const result = await companyJson("auth/verify", {email:$("company-email").value.trim(), code:$("company-code").value.trim()});
-    credential = result.access_token; sessionEpoch++; clearPrivateState();
-    $("company-code").value = "";
-    await Promise.all([library(), loadChats()]); $("signout").hidden = false; $("signin").hidden = true;
-    $("notice").textContent = "Signed in. Your private documents and meetings are available.";
+    const result = await companyJson("auth/link", {email:$("company-email").value.trim()});
+    $("company-signin-notice").textContent = result.message;
   } catch (error) { $("company-signin-notice").textContent = error.message; }
   finally { button.disabled = false; }
 };
@@ -919,5 +920,16 @@ $("company-signin-form").onsubmit = async event => {
     if (chats.length) await openChat(chats[0].id, true);
     initialized = true; controls();
     $("notice").textContent = "Upload a file or ask a question about available FAQs.";
+    if (authError) {
+      const errors = {
+        membership: "Your account has no company access. Ask the administrator to assign your Supabase user ID a company role.",
+        unavailable: "Sign-in service temporarily unavailable. Try signing in again later.",
+        session: "Company sign-in could not save a session. Try again later with a new link.",
+        invalid_link: "This sign-in link is invalid, expired, already used, or was opened in another browser. Request a new link here and open the newest email in this browser."
+      };
+      $("notice").textContent = errors[authError] || errors.invalid_link;
+      $("company-signin-notice").textContent = $("notice").textContent;
+      $("company-signin").showModal();
+    } else if (authReturn.has("auth_success")) $("notice").textContent = "Signed in. Your private documents and meetings are available.";
   } catch (error) { showError(error); }
 })();

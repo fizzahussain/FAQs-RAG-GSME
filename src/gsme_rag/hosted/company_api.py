@@ -1,25 +1,42 @@
 """Company read APIs and explicit command APIs share verified server identity."""
 
+import re
+import secrets
+from base64 import urlsafe_b64encode
+from hashlib import sha256
 from typing import Literal
 from uuid import UUID, uuid4
 
+import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from .bookings import BookingService, BookingProposal, TimeWindow, ResourceInput, public_booking
-from .calendar_provider import CalendarUnavailable
+from gsme_rag.observability import emit
+from gsme_rag.schedules.sync import MuseScheduleSync, sync_mode
+from gsme_rag.schedules.sync import enabled as muse_sync_enabled
+
+from .bookings import (
+    BookingProposal,
+    BookingService,
+    ResourceInput,
+    TimeWindow,
+    public_booking,
+)
 from .identity import IdentityUnavailable, InvalidIdentity
 from .roles import CompanyRoles
-from gsme_rag.schedules.sync import MuseScheduleSync, enabled as muse_sync_enabled, sync_mode
+from .sessions import (
+    SESSION_SECONDS,
+    company_cookie,
+    create_company_session,
+    delete_company_session,
+)
+from .supabase import SignInRateLimited
 
 
 class CodeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     email: str = Field(min_length=3, max_length=254, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
-
-
-class CodeVerification(CodeRequest):
-    code: str = Field(min_length=6, max_length=10, pattern=r"^[0-9]+$")
 
 
 class RoleAssignment(BaseModel):
@@ -33,7 +50,7 @@ class Confirmation(BaseModel):
     confirmed: Literal[True]
 
 
-def company_router(store, tenant, identity, provider, auth, rate):
+def company_router(store, tenant, identity, provider, auth, rate, origin):
     router = APIRouter(prefix="/api")
     roles, bookings = CompanyRoles(store, tenant), BookingService(store, tenant, provider)
 
@@ -50,24 +67,77 @@ def company_router(store, tenant, identity, provider, auth, rate):
         roles.require(principal, "admin")
         return principal
 
+    secure = origin.startswith("https:")
+    cookie = company_cookie(origin)
+    pkce_cookie = "__Host-gsme_pkce" if secure else "gsme_pkce"
+
+    def browser_write(request):
+        if request.headers.get("origin") != origin or request.headers.get("x-gsme-session") != "1":
+            raise HTTPException(403, "Same-origin browser sign-in required")
+
     def identity_call(call):
         try:
             return call()
-        except IdentityUnavailable:
-            raise HTTPException(503, "Company sign-in temporarily unavailable") from None
+        except SignInRateLimited as error:
+            raise HTTPException(429, str(error), headers={"Retry-After": str(error.retry_after)}) from None
+        except IdentityUnavailable as error:
+            emit("auth.unavailable", reason=str(error))
+            raise HTTPException(503, str(error)) from None
         except InvalidIdentity:
-            raise HTTPException(401, "Sign-in code invalid or expired") from None
+            raise HTTPException(401, "Sign-in link invalid or expired. Request a new link.") from None
 
-    @router.post("/auth/code", tags=["Company sign-in"])
-    def send_code(body: CodeRequest, request: Request):
+    @router.post("/auth/code", tags=["Company sign-in"], include_in_schema=False)
+    @router.post("/auth/link", tags=["Company sign-in"])
+    def send_link(body: CodeRequest, request: Request):
+        browser_write(request)
         rate("signin:" + (request.client.host if request.client else "unknown"), 5)
-        identity_call(lambda: auth.send_code(body.email))
-        return {"message": "If this address has been invited, a sign-in code has been sent."}
+        rate("signin-email:" + sha256(body.email.strip().casefold().encode()).hexdigest(), 1)
+        verifier = secrets.token_urlsafe(48)
+        challenge = urlsafe_b64encode(sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        identity_call(lambda: auth.send_link(body.email, origin + "/api/auth/callback", challenge))
+        response = JSONResponse({"message": "If this address is eligible, a sign-in link has been sent. Open the newest link in this browser."})
+        response.set_cookie(pkce_cookie, verifier, max_age=3600, secure=secure, httponly=True, samesite="lax", path="/")
+        return response
 
-    @router.post("/auth/verify", tags=["Company sign-in"])
-    def verify_code(body: CodeVerification, request: Request):
-        rate("signin-verify:" + (request.client.host if request.client else "unknown"), 10)
-        return identity_call(lambda: auth.verify_code(body.email, body.code))
+    @router.get("/auth/callback", tags=["Company sign-in"])
+    def callback(request: Request):
+        rate("signin-callback:" + (request.client.host if request.client else "unknown"), 10)
+        verifier = request.cookies.get(pkce_cookie, "")
+        code = request.query_params.get("code", "")
+        response = RedirectResponse("/#auth_error=invalid_link", status_code=303)
+        try:
+            if not re.fullmatch(r"[A-Za-z0-9_-]{64}", verifier) or not code or len(code) > 2048:
+                raise InvalidIdentity("Start sign-in in this browser and use the newest link")
+            principal = auth.exchange(code, verifier)
+            roles.require(principal, "viewer", "member", "admin")
+            token = create_company_session(store, tenant, principal)
+            delete_company_session(store, tenant, request.cookies.get(cookie))
+            response = RedirectResponse("/#auth_success=1", status_code=303)
+            response.set_cookie(cookie, token, max_age=SESSION_SECONDS, secure=secure,
+                                httponly=True, samesite="lax", path="/")
+        except IdentityUnavailable:
+            response = RedirectResponse("/#auth_error=unavailable", status_code=303)
+        except InvalidIdentity:
+            pass
+        except psycopg.Error as error:
+            emit("auth.session.unavailable", error_type=type(error).__name__)
+            response = RedirectResponse("/#auth_error=session", status_code=303)
+        except HTTPException as error:
+            if error.status_code != 403:
+                raise
+            response = RedirectResponse("/#auth_error=membership", status_code=303)
+        finally:
+            response.delete_cookie(pkce_cookie, path="/", secure=secure, httponly=True, samesite="lax")
+        return response
+
+    @router.post("/auth/logout", tags=["Company sign-in"])
+    def logout(request: Request):
+        browser_write(request)
+        delete_company_session(store, tenant, request.cookies.get(cookie))
+        response = JSONResponse({"message": "Signed out"})
+        response.delete_cookie(cookie, path="/", secure=secure, httponly=True, samesite="lax")
+        response.delete_cookie(pkce_cookie, path="/", secure=secure, httponly=True, samesite="lax")
+        return response
 
     @router.get("/access/me", tags=["Company access"])
     def me(principal=Depends(reader)):
