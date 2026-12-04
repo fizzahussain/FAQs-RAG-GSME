@@ -9,7 +9,11 @@ description = "Inspectable GSME RAG parsing, reviewed storage and evidence retri
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "fastapi>=0.162,<0.163",
+    # FastAPI 0.162 adds native OpenTelemetry ASGI handling. Its logger call
+    # currently conflicts with the installed OpenTelemetry API on Render.
+    # Stay on the established pre-native-telemetry line until that integration
+    # is compatible across the resolver's selected API versions.
+    "fastapi>=0.137,<0.138",
     "opentelemetry-api>=1.45.2,<2",
     "pydantic>=2.7,<3",
     "python-docx>=1.2,<2",
