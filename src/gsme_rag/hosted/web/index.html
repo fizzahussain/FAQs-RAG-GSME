@@ -71,7 +71,7 @@
   <div class="viewer-heading"><h2 id="meetings-title">Meetings</h2><button id="close-meetings" type="button">Close</button></div>
   <p class="booking-intro">Meet with the GSME team</p><p class="booking-help">Choose a time, review your details, then submit. Staff will review your request before the meeting is confirmed. Tapeout capacity is booked separately.</p>
   <p id="meetings-notice" role="status"></p>
-  <form id="meeting-form" hidden><p class="booking-step">1 ? Choose your meeting</p>
+  <form id="meeting-form" hidden><p class="booking-step">1. Choose your meeting</p>
     <fieldset id="guest-booking-contact" hidden><legend>Your contact details</legend><label>Name<input id="booking-contact-name" maxlength="120" autocomplete="name"></label><label>Email<input id="booking-contact-email" type="email" maxlength="254" autocomplete="email"></label><p>Staff use these unverified details to review your request. Keep this browser's cookies to view or cancel it. Submitting does not send an invitation email.</p></fieldset>
     <label>Calendar<select id="meeting-resource" required></select></label>
     <label>Meeting title<input id="meeting-title" maxlength="160" required placeholder="Tapeout planning discussion"></label>
@@ -80,7 +80,7 @@
     <p id="meeting-timezone"></p><button type="button" id="check-meeting">Check availability</button>
     <button type="submit">Review request</button>
   </form>
-  <div id="meeting-proposal" class="booking-review" hidden><p class="booking-step">2 ? Review and submit</p><p id="meeting-summary"></p><button id="confirm-meeting" type="button">Submit for staff approval</button></div>
+  <div id="meeting-proposal" class="booking-review" hidden><p class="booking-step">2. Review and submit</p><p id="meeting-summary"></p><button id="confirm-meeting" type="button">Submit for staff approval</button></div>
   <div class="viewer-heading"><h3>Your meeting requests</h3><button id="refresh-meetings" type="button">Refresh status</button></div><p id="booking-identity-note" class="booking-help"></p><div id="my-bookings" aria-live="polite"></div>
   <a id="admin-portal-link" class="admin-link" href="/admin" hidden>Open Admin portal</a>
 </dialog>
