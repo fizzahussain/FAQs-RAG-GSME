@@ -76,6 +76,7 @@
     <fieldset id="guest-booking-contact" hidden><legend>Your contact details</legend><label>Name<input id="booking-contact-name" maxlength="120" autocomplete="name"></label><label>Email<input id="booking-contact-email" type="email" maxlength="254" autocomplete="email"></label><p>Staff use these unverified details to review your request. Keep this browser's cookies to view or cancel it. Submitting does not send an invitation email.</p></fieldset>
     <label>Calendar<select id="meeting-resource" required></select></label>
     <label>Meeting title<input id="meeting-title" maxlength="160" required placeholder="Tapeout planning discussion"></label>
+    <label>What is this meeting about? (optional)<textarea id="meeting-request-note" maxlength="1200" rows="3" placeholder="Share a little context for the team."></textarea><small>Staff reviewing your request can see this note.</small></label>
     <label>Start (your local timezone)<input id="meeting-start" type="datetime-local" required></label>
     <label>End (your local timezone)<input id="meeting-end" type="datetime-local" required></label>
     <p id="meeting-timezone"></p><button type="button" id="check-meeting">Check availability</button>

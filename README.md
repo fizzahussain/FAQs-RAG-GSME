@@ -153,7 +153,7 @@ For a Python-runtime deployment, build with `pip install ".[storage,hosted]"` an
 `render.yaml` describes a paid web service with a persistent disk at `/var/data`; it does not create an account, provision PostgreSQL/Qdrant or copy local data. Review its plan/storage before deploying. Supply `GSME_DATABASE_URL`, `GSME_QDRANT_URL`, optional `GSME_QDRANT_API_KEY` (HTTPS required), provider keys and each appropriate content permission. Use `GSME_DATA_DIR=/var/data/gsme`. Keep environment secrets in Render, not the repository. Set `GSME_HOSTED_ORIGIN` to the HTTPS site URL; if unset, Render's `RENDER_EXTERNAL_URL` is used. The hosted tenant and the workspace selected in the operator console must match.
 
 - Chatbot: `/`; liveness: `/health/live`; dependency/schema/artifact-write readiness: `/health/ready`. These health probes never call an AI provider or report a searchable-library/answer-quality guarantee.
-- Hosted administration is OFF by default. Set `GSME_HOSTED_ADMIN_ENABLED=yes` and a random `GSME_REVIEW_AUTH_TOKEN` of at least 32 characters to enable `/operator/admin`. The browser prompts for username `operator` and that token as its password. Every operator HTML/asset/API/docs request is authenticated; the console token input can remain blank after browser sign-in. Configure `GSME_AUTHORIZED_REVIEWERS` with designated reviewer names for manual approval. This is single-operator access, not company SSO/RBAC. Close the browser's authenticated session when finished.
+- Hosted administration is OFF by default. Set `GSME_HOSTED_ADMIN_ENABLED=yes` and a random `GSME_REVIEW_AUTH_TOKEN` of at least 32 characters for the backend operator boundary. The dedicated admin deployment uses individual Supabase sign-in and requires the company `admin` role; the operator token stays server-side. Configure `GSME_AUTHORIZED_REVIEWERS` with designated reviewer names for manual approval.
 - The local console's loopback restriction is unchanged. The legacy parsing preview remains available with `python -m gsme_rag.api.run`.
 - Local originals, relational data and vectors are not uploaded automatically. Migrate all three consistently or ingest sources into the new deployment. A cloud container cannot reach workstation services at `127.0.0.1`, including local Ollama.
 
@@ -647,9 +647,10 @@ guest requests and company-account requests are distinct; signing in changes whi
 request list is displayed. No anonymous-to-company ownership transfer is inferred.
 
 The existing advanced document operator console stays at `/operator/admin`, enabled
-by `GSME_HOSTED_ADMIN_ENABLED=yes`. It retains its separate HTTP Basic operator gate
-(`operator` and the server-owned `GSME_REVIEW_AUTH_TOKEN`); company Admin membership
-does not grant global document-operator privileges. The company portal links to it.
+by `GSME_HOSTED_ADMIN_ENABLED=yes`. On the dedicated admin deployment, individual
+Supabase sign-in and the company `admin` role protect it; the gateway injects the
+server-owned operator credential only when calling the private backend. The company
+portal and document tools share that administrator session.
 Do not deploy the local console as an unprotected public service or move to the
 optional separated Blueprint. The current services remain web app + hourly collector,
 existing PostgreSQL + external Qdrant + web-service disk mounted at `/var/data`.
@@ -713,13 +714,15 @@ Deployment sequence (requires Render dashboard access):
 5. In Supabase Auth URL Configuration, add the exact new admin callback URL
    `<admin HTTPS URL>/api/auth/callback` to the redirect allowlist. Preserve the
    main site's existing callback and Site URL.
-6. Open the new admin URL with the existing operator credentials. For company
-   operations, sign in with the invited company Admin account on this hostname.
-   Password sign-in is supported. Cookies are intentionally scoped separately
-   to the two hosts. Another administrator must still review your own requests.
+6. Open the new admin URL and sign in with your individual company Admin account.
+   The Blueprint uses Supabase sign-in and checks the account's company admin role
+   before opening operator tools. Password sign-in is supported. Cookies are
+   intentionally scoped separately to the two hosts. Another administrator must
+   still review your own requests.
 
-The gateway validates its public host and the browser Origin, authenticates the
-operator, injects its own private transport credential, and streams responses
+The gateway validates its public host and the browser Origin, checks the Supabase
+company Admin role, injects the operator credential only on its private backend
+request, and streams responses
 from one fixed private backend. Company APIs never receive Basic operator auth
 as a company identity: they still require the verified company cookie and role.
 The backend only accepts the separate callback origin when the configured gateway
@@ -730,8 +733,9 @@ on the new admin host. Do not put secrets in browser JavaScript or this YAML.
 
 Meeting requests now submit directly from the form with one explicit action.
 The server checks availability and preserves idempotency before marking the
-request pending approval. The optional Check availability action stays in the
-same form. Approval/denial alerts appear in-app and request status polls every
+request pending approval. Requesters can include an optional note for staff;
+the note is stored with the request and shown in the staff review queue. The
+optional Check availability action stays in the same form. Approval/denial alerts appear in-app and request status polls every
 30 seconds while the page is visible; the request list is durable in PostgreSQL.
 Recent update text is cleared on sign-out. A closed page does not receive push
 notifications, and email delivery is not configured. No attendee invitation or

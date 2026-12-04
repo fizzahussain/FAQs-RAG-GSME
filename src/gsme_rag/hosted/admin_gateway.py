@@ -1,7 +1,7 @@
 """Independent deployment of the original operator UI against the existing core.
 
-No disk, database or provider credentials. Operator authentication protects this
-host; company APIs still require the real user's verified company session/role.
+No disk, database or provider credentials. Supabase company admin sessions protect
+the hosted console; backend operator credentials never reach the browser.
 """
 
 from contextlib import asynccontextmanager
@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, StreamingResponse, FileResponse, HTMLResponse
+from fastapi.responses import JSONResponse, StreamingResponse, FileResponse, HTMLResponse, RedirectResponse
 from starlette.background import BackgroundTask
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -29,6 +29,7 @@ def create_admin_gateway_app(hostport=None, origin=None, backend_origin=None, se
     backend_origin = (backend_origin or os.getenv("GSME_HOSTED_ORIGIN", "")).rstrip("/")
     secret = secret or os.getenv("GSME_ADMIN_GATEWAY_SECRET", "")
     operator_token = operator_token or os.getenv("GSME_REVIEW_AUTH_TOKEN", "")
+    auth_mode = os.getenv("GSME_ADMIN_AUTH_MODE", "basic").strip().lower()
     backend = urlsplit("http://" + hostport)
     public = urlsplit(origin)
     core = urlsplit(backend_origin)
@@ -36,6 +37,8 @@ def create_admin_gateway_app(hostport=None, origin=None, backend_origin=None, se
             or backend.fragment or backend.netloc != hostport
             or ("." in backend.hostname and backend.hostname != "127.0.0.1")):
         raise ValueError("Configure the existing core's private host:port")
+    if auth_mode not in {"basic", "supabase"}:
+        raise ValueError("GSME_ADMIN_AUTH_MODE must be basic or supabase")
     if any(p.scheme != "https" or not p.hostname or p.path or p.username or p.query or p.fragment
            for p in (public, core)) or min(len(secret),len(operator_token)) < 32:
         raise ValueError("Admin deployment needs HTTPS origins and matching gateway/operator secrets")
@@ -59,39 +62,82 @@ def create_admin_gateway_app(hostport=None, origin=None, backend_origin=None, se
                     "style-src 'self' https://accounts.google.com/gsi/style; img-src 'self' data: blob:; "
                     "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors "+("'self'" if embedded else "'none'")}
 
+    async def company_account(request):
+        headers = {"x-gsme-admin-origin": origin, "x-gsme-admin-gateway": secret}
+        if request.headers.get("cookie"):
+            headers["cookie"] = request.headers["cookie"]
+        try:
+            response = await request.app.state.client.get("http://"+hostport+"/api/access/me", headers=headers)
+            if response.status_code == 401:
+                return None
+            if response.status_code != 200:
+                return {"_backend_unavailable": True}
+            account = response.json()
+            return account if isinstance(account, dict) else None
+        except (httpx.RequestError, ValueError):
+            return {"_backend_unavailable": True}
+
+    def backend_unavailable(account):
+        return isinstance(account, dict) and account.get("_backend_unavailable") is True
+
+    def backend_unavailable_response():
+        return JSONResponse({"detail":"Admin sign-in service is temporarily unavailable. Please try again shortly."},
+                            status_code=503, headers={"Cache-Control":"no-store"})
+
+    def access_denied():
+        return HTMLResponse("<!doctype html><html lang='en'><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width'><title>Admin access required</title>"
+            "<main><h1>Admin access required</h1><p>Your company account is signed in, "
+            "but it does not have admin access to this workspace. Ask an administrator "
+            "to update your role.</p><a href='/'>Return to sign-in</a></main></html>", status_code=403,
+            headers=page_headers())
+
 
     @app.api_route("/{path:path}",methods=["GET","HEAD","POST","PUT","PATCH","DELETE"])
     async def proxy(path: str, request: Request):
         if path == "health/live":
             return {"status":"alive","component":"admin_gateway"}
-        valid = False
-        try:
-            scheme, encoded = request.headers.get("authorization", "").split(" ",1)
-            username,password = base64.b64decode(encoded,validate=True).decode().split(":",1)
-            valid = (scheme.lower()=="basic" and hmac.compare_digest(username.encode(),b"operator")
-                     and hmac.compare_digest(password.encode(),operator_token.encode()))
-        except (ValueError,UnicodeError,binascii.Error):
-            pass
-        if not valid:
-            return JSONResponse({"detail":"Operator sign-in required"},status_code=401,
-                headers={"WWW-Authenticate":'Basic realm="GSME admin", charset="UTF-8"',"Cache-Control":"no-store"})
         if request.method not in {"GET","HEAD"} and request.headers.get("origin") != origin:
             return JSONResponse({"detail":"Cross-origin request denied"},status_code=403)
         if any(p in {".",".."} for p in path.split("/")) or "\\" in path:
             return JSONResponse({"detail":"Not found"},status_code=404)
+        if auth_mode == "basic":
+            valid = False
+            try:
+                scheme, encoded = request.headers.get("authorization", "").split(" ", 1)
+                username, password = base64.b64decode(encoded, validate=True).decode().split(":", 1)
+                valid = (scheme.lower() == "basic" and hmac.compare_digest(username.encode(), b"operator")
+                         and hmac.compare_digest(password.encode(), operator_token.encode()))
+            except (ValueError, UnicodeError, binascii.Error):
+                pass
+            if not valid:
+                return JSONResponse({"detail":"Sign in required"},status_code=401,
+                    headers={"WWW-Authenticate":'Basic realm="GSME admin", charset="UTF-8"',"Cache-Control":"no-store"})
         # Package the original UI here so admin UI releases are independent.
         # Processing and all durable data stay behind the existing core APIs.
-        if path in {"", "admin", "operator/admin"} and request.query_params.get("signin")!="1":
+        if auth_mode == "supabase" and path in {"", "admin", "operator/admin", "company"} and request.query_params.get("signin")!="1":
+            account = await company_account(request)
+            if backend_unavailable(account):
+                return backend_unavailable_response()
+            if not account:
+                return RedirectResponse("/?signin=1", status_code=303)
+            if account.get("role") != "admin":
+                return access_denied()
+            if path in {"", "admin"}:
+                return RedirectResponse("/operator/admin", status_code=303)
+        if path in {"", "admin"} and request.query_params.get("signin")=="1":
+            return FileResponse(hosted_web/"index.html",headers=page_headers())
+        if path in {"", "admin", "operator/admin"}:
             content=(operator_web/"index.html").read_text(encoding="utf-8")
             content=content.replace('href="/','href="/operator/').replace('src="/','src="/operator/')
             content=content.replace('data-company-operations="http://127.0.0.1:8020/admin"','data-company-operations="/company"')
-            content=content.replace("Local operator access only","Authenticated operator access").replace("Local administration","Administration")
-            content=content.replace("Enter your local operator token from .env.","Signed in as operator. The token field can remain empty.")
+            content=content.replace("Local operator access only","Staff admin access").replace("Local administration","Administration")
+            content=content.replace("Enter your local operator token from .env.","Signed in with your company administrator account.")
+            content=content.replace('<div><label for="token">Operator token</label><input id="token" type="password" autocomplete="off"></div>',
+                                    '<input id="token" type="hidden" value="">')
             content=content.replace('value="local-test"','value="'+html.escape(os.getenv("GSME_HOSTED_TENANT","company"),quote=True)+'"')
             content=content.replace('<option value="cohere">','<option value="cohere" selected>')
             return HTMLResponse(content,headers=page_headers())
-        if path in {"", "admin"} and request.query_params.get("signin")=="1":
-            return FileResponse(hosted_web/"index.html",headers=page_headers())
         if path=="company":
             return FileResponse(hosted_web/"admin.html",headers=page_headers(embedded=True))
         if path.startswith(("operator/assets/","assets/")):
@@ -105,9 +151,20 @@ def create_admin_gateway_app(hostport=None, origin=None, backend_origin=None, se
             target_path="/"+path
         else:
             return JSONResponse({"detail":"Not found"},status_code=404)
+        if auth_mode == "supabase" and (path.startswith("operator/") or path == "health/ready"):
+            account = await company_account(request)
+            if backend_unavailable(account):
+                return backend_unavailable_response()
+            if not account:
+                return RedirectResponse("/?signin=1", status_code=303)
+            if account.get("role") != "admin":
+                return access_denied()
         headers={k:v for k,v in request.headers.items() if k.lower() in REQUEST_HEADERS or k.lower()=="x-gsme-token"}
         if not target_path.startswith("/operator/"):
             headers.pop("authorization",None)  # Basic operator auth is never a company identity.
+        else:
+            import base64
+            headers["authorization"]="Basic "+base64.b64encode(("operator:"+operator_token).encode()).decode("ascii")
         if request.headers.get("origin"):
             headers["origin"]=backend_origin
         headers.update({"x-gsme-admin-origin":origin,"x-gsme-admin-gateway":secret})

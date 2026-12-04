@@ -33,6 +33,7 @@ async function loadAdmin(){
       text.textContent = `${resourceName}: ${b.title}, ${new Date(b.starts_at).toLocaleString()} to ${new Date(b.ends_at).toLocaleString()} (${bookingState(b.state)})`;
       if (b.guest_contact) text.textContent += ` Contact supplied by guest (unverified): ${b.requester_name || ""}, ${b.requester_email || ""}.`;
       row.className = "card"; row.append(text);
+      if (b.request_note) { const note=document.createElement("p"); note.textContent="Requester note: "+b.request_note; row.append(note); }
       for (const action of b.state === "creating" ? ["approve"] : ["approve", "deny"]) {
         const button = document.createElement("button"); button.type = "button";
         button.textContent = action === "deny" ? "Deny" : b.state === "creating" ? "Check / finish approved booking" : "Approve";

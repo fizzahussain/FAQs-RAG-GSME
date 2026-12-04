@@ -851,6 +851,7 @@ async function loadMeetings(quiet = false) {
 function meetingBody() {
   if (!$("meeting-form").reportValidity()) throw new Error("Complete the meeting details.");
   const body = {resource_id: $("meeting-resource").value, title: $("meeting-title").value.trim(),
+    request_note: $("meeting-request-note").value.trim() || null,
     starts_at: new Date($("meeting-start").value).toISOString(), ends_at: new Date($("meeting-end").value).toISOString()};
   if (!credential && !companySignedIn) {
     body.requester_name = $("booking-contact-name").value.trim();
@@ -862,6 +863,7 @@ function meetingBody() {
 function showMeetingProposal(b) {
   pendingMeeting = b;
   $("meeting-title").value = b.title;
+  $("meeting-request-note").value = b.request_note || "";
   $("meeting-resource").value = b.resource_id;
   for (const [id, value] of [["meeting-start",b.starts_at],["meeting-end",b.ends_at]]) {
     const date = new Date(value);

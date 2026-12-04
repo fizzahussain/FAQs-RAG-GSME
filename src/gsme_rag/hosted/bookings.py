@@ -41,6 +41,7 @@ class BookingProposal(TimeWindow):
     requester_name: str | None = Field(default=None, min_length=1, max_length=120, pattern=r"\S")
     requester_email: str | None = Field(default=None, min_length=3, max_length=254,
                                         pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+    request_note: str | None = Field(default=None, max_length=1200)
 
 
 class ResourceInput(BaseModel):
@@ -61,7 +62,8 @@ class ResourceInput(BaseModel):
 
 
 def public_booking(row):
-    return {k: row[k] for k in ("id", "resource_id", "title", "starts_at", "ends_at", "state", "expires_at")}
+    return {k: row[k] for k in ("id", "resource_id", "title", "starts_at", "ends_at", "state", "expires_at")} | {
+        "request_note": row.get("request_note")}
 
 
 class BookingService:
@@ -138,12 +140,13 @@ class BookingService:
                 return public_booking(row)
             booking_id = uuid4()
             row = db.execute("""INSERT INTO calendar_bookings(id,tenant_id,owner_subject,resource_id,title,starts_at,ends_at,
-                state,expires_at,idempotency_key,request_sha256,event_id,requester_name,requester_email)
-                VALUES(%s,%s,%s,%s,%s,%s,%s,'proposed',%s,%s,%s,%s,%s,%s)
+                state,expires_at,idempotency_key,request_sha256,event_id,requester_name,requester_email,request_note)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,'proposed',%s,%s,%s,%s,%s,%s,%s)
                 ON CONFLICT(tenant_id,owner_subject,idempotency_key) DO NOTHING RETURNING *""",
                 (booking_id, self.tenant, principal.subject, body.resource_id, body.title,
                  body.starts_at, body.ends_at, self.clock()+timedelta(minutes=10), body.idempotency_key,
-                 digest, "b" + booking_id.hex, body.requester_name, body.requester_email)).fetchone()
+                 digest, "b" + booking_id.hex, body.requester_name, body.requester_email,
+                 body.request_note.strip() or None if body.request_note else None)).fetchone()
             if not row:
                 raise HTTPException(409, "Request already submitted; retry with the same request key")
             self._audit(db, principal, "booking.proposed", booking_id)
