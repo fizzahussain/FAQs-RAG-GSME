@@ -74,7 +74,7 @@ class AdminGatewayTests(TestCase):
         seen=[]
         def handler(request):
             seen.append(request)
-            return httpx.Response(200, content=b"ok")
+            return httpx.Response(200, stream=httpx.ByteStream(b"ok"))
         with TestClient(self.app(handler),base_url=ORIGIN) as client:
             response=client.get("/operator/api/library",auth=("operator",TOKEN))
         self.assertEqual(response.status_code,200)
