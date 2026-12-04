@@ -3,6 +3,7 @@
 import os
 from base64 import urlsafe_b64encode
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
 from unittest import TestCase
@@ -26,6 +27,7 @@ HEADERS = {"Origin": ORIGIN, "X-GSME-Session": "1"}
 class SessionStore:
     def __init__(self):
         self.sessions, self.roles = {}, {}
+        self.last_checks = {}
         self.limited = False
 
     @contextmanager
@@ -45,12 +47,19 @@ class SessionStore:
         elif sql.startswith("INSERT INTO hosted_company_sessions"):
             digest, tenant, subject = params
             self.sessions[digest] = (tenant, subject)
+            self.last_checks[digest] = datetime.now(timezone.utc)
         elif sql.startswith("SELECT subject FROM hosted_company_sessions"):
             tenant, digest = params
             entry = self.sessions.get(digest)
             row = {"subject": entry[1]} if entry and entry[0] == tenant else None
+        elif sql.startswith("SELECT last_auth_check_at FROM hosted_company_sessions"):
+            tenant, digest = params
+            row = {"last_auth_check_at": self.last_checks[digest]} if self.sessions.get(digest, (None,))[0] == tenant else None
+        elif sql.startswith("UPDATE hosted_company_sessions SET last_auth_check_at"):
+            self.last_checks[params[1]] = datetime.now(timezone.utc)
         elif sql.startswith("DELETE FROM hosted_company_sessions WHERE tenant_id"):
             self.sessions.pop(params[1], None)
+            self.last_checks.pop(params[1], None)
         elif sql.startswith("DELETE FROM hosted_company_sessions WHERE expires_at"):
             pass
         else:
@@ -92,6 +101,21 @@ class MagicLinkSessionTests(TestCase):
             self.assertEqual(status.json()["session_lifetime_seconds"],604800)
             self.assertEqual(status.json()["role"],"member")
         self.assertEqual(self.auth.exchange.call_count,1)
+
+    def test_existing_session_rechecks_supabase_and_revokes_removed_account(self):
+        self.login()
+        token = self.client.cookies.get("__Host-gsme_company")
+        digest = sha256(token.encode()).hexdigest()
+        self.auth.admin_key = "synthetic-server-only-key"
+        self.store.last_checks[digest] = datetime.now(timezone.utc) - timedelta(minutes=6)
+        self.assertTrue(self.client.get("/api/auth/session").json()["signed_in"])
+        self.auth.recheck_subject.assert_called_once_with(self.subject)
+        self.store.last_checks[digest] = datetime.now(timezone.utc) - timedelta(minutes=6)
+        self.auth.recheck_subject.side_effect = InvalidIdentity("removed")
+        response = self.client.get("/api/auth/session")
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json()["signed_in"])
+        self.assertNotIn(digest, self.store.sessions)
 
     def test_password_login_creates_same_secure_session_and_rechecks_membership(self):
         self.auth.sign_in_password.return_value = Principal(self.subject)
@@ -235,6 +259,24 @@ class SupabaseTransportTests(TestCase):
                 client.return_value.__enter__.return_value.request.return_value = self.response(status)
                 with self.assertRaises(exception):
                     self.auth._request("GET", "user", token="invalid")
+
+    def test_admin_recheck_rejects_deleted_or_banned_user(self):
+        uid = str(uuid4())
+        self.auth.admin_key = "synthetic-server-only-key"
+        with patch("httpx.Client") as client:
+            client.return_value.__enter__.return_value.get.return_value = self.response(
+                200, {"id":uid,"email_confirmed_at":"verified","banned_until":None})
+            self.auth.recheck_subject("supabase:"+uid)
+            request = client.return_value.__enter__.return_value.get
+            self.assertEqual(request.call_args.kwargs["headers"]["Authorization"],
+                             "Bearer synthetic-server-only-key")
+            request.return_value = self.response(404)
+            with self.assertRaises(InvalidIdentity):
+                self.auth.recheck_subject("supabase:"+uid)
+            request.return_value = self.response(200, {"id":uid,"email_confirmed_at":"verified",
+                "banned_until":"2099-01-01T00:00:00Z"})
+            with self.assertRaises(InvalidIdentity):
+                self.auth.recheck_subject("supabase:"+uid)
 
     def test_pkce_exchange_verifies_supabase_user_and_ignores_browser_email(self):
         uid = str(uuid4())

@@ -9,7 +9,7 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 import psycopg
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
@@ -245,7 +245,9 @@ def company_router(store, tenant, identity, provider, auth, rate, origin, guest_
 
     @router.get("/access/me", tags=["Company access"])
     def me(principal=Depends(reader)):
-        return {"subject": principal.subject, "role": roles.role(principal), "calendar_enabled": provider.enabled}
+        admin_key = getattr(auth, "admin_key", None)
+        return {"subject": principal.subject, "role": roles.role(principal), "calendar_enabled": provider.enabled,
+                "supabase_recheck_configured": isinstance(admin_key, str) and bool(admin_key)}
 
     @router.get("/integrations/muse/schedules", tags=["Public source ingestion"])
     def schedule_source_status(principal=Depends(admin)):
@@ -265,6 +267,25 @@ def company_router(store, tenant, identity, provider, auth, rate, origin, guest_
         with store.connect() as db:
             return {"members": db.execute("SELECT subject,role,updated_at FROM company_members WHERE tenant_id=%s ORDER BY subject LIMIT 500",
                                           (tenant,)).fetchall()}
+
+    @router.get("/admin/records", tags=["Company administration"])
+    def admin_records(dataset: Literal["bookings", "calendars", "members", "audit"],
+                      limit: int = Query(25, ge=1, le=100), principal=Depends(admin)):
+        # Fixed, tenant-scoped reads keep the browser out of the SQL executor.
+        queries = {
+            "bookings": """SELECT id, title, starts_at, ends_at, state, requester_name,
+                requester_email, request_note, reviewed_by, created_at FROM calendar_bookings
+                WHERE tenant_id=%s ORDER BY created_at DESC LIMIT %s""",
+            "calendars": """SELECT id, name, timezone, active FROM booking_resources
+                WHERE tenant_id=%s ORDER BY name LIMIT %s""",
+            "members": """SELECT subject, role, updated_at FROM company_members
+                WHERE tenant_id=%s ORDER BY updated_at DESC LIMIT %s""",
+            "audit": """SELECT actor_subject, action, target_id, created_at FROM company_action_audit
+                WHERE tenant_id=%s ORDER BY created_at DESC LIMIT %s""",
+        }
+        with store.connect() as db:
+            rows = db.execute(queries[dataset], (tenant, limit)).fetchall()
+        return {"dataset": dataset, "rows": rows}
 
     @router.put("/access/members", tags=["Company access"])
     def assign_role(body: RoleAssignment, principal=Depends(admin)):

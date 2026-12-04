@@ -2,6 +2,7 @@
 
 import re
 import secrets
+from datetime import datetime, timezone
 from hashlib import sha256
 from uuid import uuid4
 
@@ -14,14 +15,35 @@ def company_cookie(origin):
     return "__Host-gsme_company" if origin.startswith("https:") else "gsme_company"
 
 
-def company_principal(store, tenant, token):
+def company_principal(store, tenant, token, auth=None):
     if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
         return None
     with store.connect() as db:
         row = db.execute("""SELECT subject FROM hosted_company_sessions
             WHERE tenant_id=%s AND token_sha256=%s AND expires_at>now()""",
             (tenant, sha256(token.encode()).hexdigest())).fetchone()
-    return Principal(row["subject"]) if row else None
+    if not row:
+        return None
+    principal = Principal(row["subject"])
+    if auth and getattr(auth, "enabled", False) and isinstance(getattr(auth, "admin_key", None), str) and auth.admin_key:
+        with store.connect() as db:
+            checked = db.execute("""SELECT last_auth_check_at FROM hosted_company_sessions
+                WHERE tenant_id=%s AND token_sha256=%s""",
+                (tenant, sha256(token.encode()).hexdigest())).fetchone()
+        if not checked:
+            return None
+        if (datetime.now(timezone.utc) - checked["last_auth_check_at"]).total_seconds() >= 300:
+            from .identity import InvalidIdentity
+            try:
+                auth.recheck_subject(principal.subject)
+            except InvalidIdentity:
+                delete_company_session(store, tenant, token)
+                raise
+            with store.connect() as db:
+                db.execute("""UPDATE hosted_company_sessions SET last_auth_check_at=now()
+                    WHERE tenant_id=%s AND token_sha256=%s""",
+                    (tenant, sha256(token.encode()).hexdigest()))
+    return principal
 
 
 def create_company_session(store, tenant, principal):

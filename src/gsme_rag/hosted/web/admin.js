@@ -61,13 +61,29 @@ async function loadAdmin(){
       `${s.schedule_kind}: checked ${s.checked_at ? new Date(s.checked_at).toLocaleString() : "not yet"}; ${s.trusted_rows} valid rows, ${s.quarantined_rows} held${s.last_error ? "; refresh failed: "+s.last_error : ""}`).join(". ") || "Waiting for initial import." : "Automatic website schedules are disabled in server settings.";
   }
  const health=await (await fetch("/health/ready",{credentials:"same-origin"})).json();
- $("service-status").replaceChildren(...Object.entries(health.checks||{}).map(([k,v])=>card(({postgres:"Booking & document database",qdrant:"Document search index",files:"Persistent file storage"})[k]||k,v?"Connected":"Needs attention")));
+ $("service-status").replaceChildren(...Object.entries(health.checks||{}).map(([k,v])=>card(({postgres:"Booking & document database",qdrant:"Document search index",files:"Persistent file storage"})[k]||k,v?"Connected":"Needs attention")),card("Supabase account recheck",me.supabase_recheck_configured?"Configured: active sessions are rechecked every five minutes.":"Not configured: sign-in is verified by Supabase; existing sessions use the app database."));
 }
 async function refresh(){try{await loadAdmin();$("admin-notice").classList.remove("error");$("admin-notice").textContent="Workspace up to date.";}catch(e){$("admin-notice").classList.add("error");$("admin-notice").textContent=e.message;}}
 $("reload-admin").onclick=refresh;
 $("resource-form").onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{await companyJson("calendar/resources",{name:$("resource-name").value.trim(),calendar_id:$("resource-calendar").value.trim(),timezone:$("resource-timezone").value.trim()});await loadAdmin();$("admin-notice").textContent="Calendar saved. Visitors can now request meetings from the chat.";}catch(e){$("admin-notice").textContent=e.message;}finally{b.disabled=false;}};
 $("role-form").onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{let subject=$("role-subject").value.trim();if(!subject.includes(":"))subject="supabase:"+subject;await companyJson("access/members",{subject,role:$("role-value").value},"PUT");await loadAdmin();$("admin-notice").textContent="Team access updated.";}catch(e){$("admin-notice").textContent=e.message;}finally{b.disabled=false;}};
 $("refresh-muse-source").onclick=async e=>{const b=e.target;b.disabled=true;try{await companyJson("integrations/muse/schedules/refresh",{confirmed:true});await loadAdmin();$("admin-notice").textContent="Schedule refresh complete.";}catch(e){$("admin-notice").textContent=e.message;}finally{b.disabled=false;}};
+async function loadRecords(){
+ const dataset=$("records-dataset").value, button=$("load-records");button.disabled=true;
+ $("records-notice").textContent="Loading records...";
+ try{
+   const data=await (await api(`admin/records?dataset=${encodeURIComponent(dataset)}&limit=50`)).json();
+   const rows=data.rows||[], target=$("records-results");target.replaceChildren();
+   if(!rows.length){$("records-notice").textContent="No records found in this company workspace.";return;}
+   const columns=Object.keys(rows[0]), table=document.createElement("table"), head=document.createElement("thead"), body=document.createElement("tbody"), headerRow=document.createElement("tr");
+   for(const column of columns){const cell=document.createElement("th");cell.scope="col";cell.textContent=column.replaceAll("_"," ");headerRow.append(cell);}
+   head.append(headerRow);
+   for(const row of rows){const line=document.createElement("tr");for(const column of columns){const cell=document.createElement("td");const value=row[column];cell.textContent=value===null||value===undefined?"—":String(value);line.append(cell);}body.append(line);}
+   table.append(head,body);target.append(table);$("records-notice").textContent=`Showing ${rows.length} most recent ${dataset} records.`;
+ }catch(error){$("records-notice").textContent=error.message;}finally{button.disabled=false;}
+}
+$("load-records").onclick=loadRecords;
+$("records-dataset").onchange=loadRecords;
 refresh();
 
 async function loadCalendar(){
@@ -86,6 +102,6 @@ $("load-calendar").onclick=loadCalendar;
 if(new URLSearchParams(location.search).get("embedded")==="1") {
  document.body.classList.add("embedded-admin");
  const section=new URLSearchParams(location.search).get("section");
- if(["requests","calendar","team","services"].includes(section)) document.querySelectorAll("main section").forEach(s=>s.hidden=s.id!==section);
+ if(["requests","calendar","team","records","services"].includes(section)) document.querySelectorAll("main section").forEach(s=>s.hidden=s.id!==section);
  document.querySelector("#admin-gate a").target="_top";
 }

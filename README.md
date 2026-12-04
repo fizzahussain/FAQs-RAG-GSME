@@ -232,6 +232,9 @@ existing token-protected operator console remains a separate operational gate.
 
 ### Supabase on Render
 
+For the recommended deployment with **Supabase Auth for company sign-in** and
+**Render PostgreSQL for application records**, see [Company accounts and data](docs/ACCOUNT_AND_DATA.md).
+
 Supabase PostgreSQL is supported through the existing `GSME_DATABASE_URL` setting;
 do not create a second copy of the relational data. In Supabase → Connect, obtain
 the direct PostgreSQL URL, or its **session** pooler URL when IPv4 is needed. Add

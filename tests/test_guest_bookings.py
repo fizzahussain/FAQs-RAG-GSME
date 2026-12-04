@@ -64,6 +64,25 @@ class GuestBookingTests(TestCase):
             starts_at=start.isoformat(),ends_at=(start+timedelta(hours=1)).isoformat(),
             idempotency_key=str(uuid4()),requester_name="Visitor",requester_email="visitor@example.test")
 
+    def test_admin_records_require_role_and_scope_queries_to_tenant(self):
+        original = self.store.execute
+        seen = []
+        def execute(sql, values=()):
+            if "FROM calendar_bookings" in sql and "ORDER BY created_at DESC LIMIT" in sql:
+                seen.append((sql, values))
+                return Mock(fetchall=lambda: [{"id": str(uuid4()), "state": "pending_approval"}])
+            return original(sql, values)
+        self.store.execute = execute
+        path = "/api/admin/records?dataset=bookings&limit=10"
+        self.assertEqual(self.client.get(path).status_code, 401)
+        self.assertEqual(self.client.get(path, headers={"Authorization": "Bearer staff"}).status_code, 200)
+        self.assertIn("tenant_id=%s", seen[0][0])
+        self.assertEqual(seen[0][1], ("company", 10))
+        self.assertEqual(self.client.get("/api/admin/records?dataset=other",
+                                         headers={"Authorization": "Bearer staff"}).status_code, 422)
+        self.store.roles[self.staff.subject] = "viewer"
+        self.assertEqual(self.client.get(path, headers={"Authorization": "Bearer staff"}).status_code, 403)
+
     def test_guest_request_is_owned_pending_and_only_staff_can_create_event(self):
         self.assertEqual(self.client.post("/api/bookings/session",headers=HEADERS).status_code,200)
         self.assertEqual(self.client.get("/api/calendar/resources").status_code,200)

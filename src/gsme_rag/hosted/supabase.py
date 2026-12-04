@@ -2,6 +2,7 @@
 
 import os
 import time
+from datetime import datetime, timezone
 from hashlib import sha256
 from threading import Lock
 from urllib.parse import urlencode, urlsplit
@@ -26,6 +27,7 @@ class SupabaseAuth:
         self._recent_tokens, self._token_lock = {}, Lock()
         self.url = os.getenv("GSME_SUPABASE_URL", "").rstrip("/")
         self.key = os.getenv("GSME_SUPABASE_PUBLISHABLE_KEY", "")
+        self.admin_key = os.getenv("GSME_SUPABASE_SERVICE_ROLE_KEY", "")
         parsed = urlsplit(self.url)
         if self.url and (parsed.scheme != "https" or not parsed.hostname or parsed.path
                          or parsed.username or parsed.query or parsed.fragment):
@@ -83,6 +85,36 @@ class SupabaseAuth:
         except (ValueError, KeyError, TypeError):
             raise InvalidIdentity("Invalid user identity") from None
         return Principal("supabase:" + subject)
+
+    def recheck_subject(self, subject):
+        """Check an existing app session against the current Supabase user record."""
+        if not self.enabled or not self.admin_key:
+            return
+        try:
+            user_id = str(UUID(subject.removeprefix("supabase:")))
+        except (ValueError, TypeError):
+            raise InvalidIdentity("Invalid company identity") from None
+        if subject != "supabase:" + user_id:
+            raise InvalidIdentity("Invalid company identity")
+        headers = {"apikey": self.admin_key, "Authorization": "Bearer " + self.admin_key}
+        try:
+            with httpx.Client(timeout=5, follow_redirects=False, trust_env=False) as client:
+                result = client.get(self.url + "/auth/v1/admin/users/" + user_id, headers=headers)
+        except httpx.HTTPError:
+            raise IdentityUnavailable("Company identity check is temporarily unavailable") from None
+        if result.status_code == 404:
+            raise InvalidIdentity("Company account no longer exists")
+        if result.status_code != 200:
+            raise IdentityUnavailable("Company identity check is temporarily unavailable")
+        try:
+            data = result.json()
+            user = data.get("user", data)
+            banned_until = user.get("banned_until")
+            banned = banned_until and datetime.fromisoformat(banned_until.replace("Z", "+00:00")) > datetime.now(timezone.utc)
+        except (ValueError, TypeError, AttributeError):
+            raise IdentityUnavailable("Company identity check returned invalid data") from None
+        if user.get("id") != user_id or not user.get("email_confirmed_at") or user.get("is_anonymous") or banned:
+            raise InvalidIdentity("Company account is no longer active")
 
     def send_link(self, email, redirect, challenge):
         # Users are invited in Supabase first; public self-registration is off.

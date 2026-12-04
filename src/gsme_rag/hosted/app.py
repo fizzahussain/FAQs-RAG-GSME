@@ -401,7 +401,12 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
                         request.headers.get("x-gsme-session") != "1"
                         or request.headers.get("origin") != hosted.origin):
                     raise HTTPException(403, "Same-origin browser workspace header required")
-                principal = company_principal(store, hosted.tenant, company_token)
+                try:
+                    principal = company_principal(store, hosted.tenant, company_token, auth)
+                except InvalidIdentity:
+                    raise HTTPException(401, "Company account is no longer active. Sign in again.") from None
+                except IdentityUnavailable:
+                    raise HTTPException(503, "Company identity check is temporarily unavailable") from None
                 if principal is None:
                     raise HTTPException(401, "Company session expired. Sign in again.")
                 company_roles.require(principal, "viewer", "member", "admin")
