@@ -20,6 +20,8 @@ function selectionChanged() {
 }
 
 function showScreen(name) {
+  el("connection").hidden=name.startsWith("ops-");
+  el("message").hidden=name.startsWith("ops-"); el("modeState").hidden=name.startsWith("ops-");
   document.querySelectorAll("[data-screen]").forEach(button => {
     const selected=button.dataset.screen===name;
     button.setAttribute("aria-selected",String(selected)); button.tabIndex=selected ? 0 : -1;
@@ -29,7 +31,18 @@ function showScreen(name) {
     review:["Source review","Compare held evidence with the original. Leave uncertain passages out."],
     jobs:["Jobs & logs","Track parsing and indexing, and find the reason when something stops."],
     search:["Test retrieval","Inspect matching passages and compare their ranks before and after reranking."],
+    "ops-requests":["Meeting requests","Review and approve or deny meeting requests."],
+    "ops-calendar":["Team calendar","See Google Calendar events and manage the booking calendar."],
+    "ops-team":["Team access","Assign verified staff access to company operations."],
+    "ops-services":["Service status","Check schedule collection, storage and search services."],
     schedules:["Schedule records","Check exact imported dates and source rows without an AI call."]};
+  if(name.startsWith("ops-")) {
+    const part=name.slice(4), base=new URL(document.body.dataset.companyOperations,location.origin);
+    const frame=el("ops-"+part+"-frame");
+    document.querySelectorAll(".operations-link").forEach(a=>a.href=base.href+"#"+part);
+    if(base.origin===location.origin && !frame.getAttribute("src")) frame.src=base.pathname+"?embedded=1&section="+part;
+    if(base.origin!==location.origin) frame.hidden=true;
+  }
   el("screenTitle").textContent=screens[name][0]; el("screenDescription").textContent=screens[name][1];
 }
 const tabs=Array.from(document.querySelectorAll("[data-screen]"));

@@ -80,3 +80,6 @@ jobs:
           docker run --rm gsme-muse:ci python -c "import gsme_rag.hosted.deploy; from gsme_rag.parsing.ocr import tesseract_environment; assert tesseract_environment()['english_available']"
       - name: Build schedule collector and check Chromium
         run: docker build --file Dockerfile.schedule --tag gsme-muse-schedule:ci .
+
+      - name: Build separate original admin deployment
+        run: docker build --file Dockerfile.admin --tag gsme-muse-admin:ci .

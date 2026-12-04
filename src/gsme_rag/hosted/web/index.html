@@ -70,22 +70,23 @@
 <!-- Meeting writes always require a visible proposal and explicit confirmation. -->
 <dialog id="meetings-dialog" aria-labelledby="meetings-title">
   <div class="viewer-heading"><h2 id="meetings-title">Meetings</h2><button id="close-meetings" type="button">Close</button></div>
-  <p class="booking-intro">Meet with the GSME team</p><p class="booking-help">Choose a time, review your details, then submit. Staff will review your request before the meeting is confirmed. Tapeout capacity is booked separately.</p>
-  <p id="meetings-notice" role="status"></p>
-  <form id="meeting-form" hidden><p class="booking-step">1. Choose your meeting</p>
+  <p class="booking-intro">Meet with the GSME team</p><p class="booking-help">Choose a time and submit your request. Availability is checked when you submit. Staff will review your request before the meeting is confirmed. Tapeout capacity is booked separately.</p>
+  <p id="meetings-notice" role="status"></p><p id="booking-updates" class="booking-help" aria-live="polite">Approval updates appear here and in the notification above the chat.</p>
+  <form id="meeting-form" hidden><p class="booking-step">Choose a time and submit your request</p>
     <fieldset id="guest-booking-contact" hidden><legend>Your contact details</legend><label>Name<input id="booking-contact-name" maxlength="120" autocomplete="name"></label><label>Email<input id="booking-contact-email" type="email" maxlength="254" autocomplete="email"></label><p>Staff use these unverified details to review your request. Keep this browser's cookies to view or cancel it. Submitting does not send an invitation email.</p></fieldset>
     <label>Calendar<select id="meeting-resource" required></select></label>
     <label>Meeting title<input id="meeting-title" maxlength="160" required placeholder="Tapeout planning discussion"></label>
     <label>Start (your local timezone)<input id="meeting-start" type="datetime-local" required></label>
     <label>End (your local timezone)<input id="meeting-end" type="datetime-local" required></label>
     <p id="meeting-timezone"></p><button type="button" id="check-meeting">Check availability</button>
-    <button type="submit">Review request</button>
+    <button type="submit">Submit meeting request</button>
   </form>
   <div id="meeting-proposal" class="booking-review" hidden><p class="booking-step">2. Review and submit</p><p id="meeting-summary"></p><button id="confirm-meeting" type="button">Submit for staff approval</button></div>
-  <div class="viewer-heading"><h3>Your meeting requests</h3><button id="refresh-meetings" type="button">Refresh status</button></div><p id="booking-identity-note" class="booking-help"></p><div id="my-bookings" aria-live="polite"></div>
+  <div class="viewer-heading"><h3>Your meeting requests</h3><button id="refresh-meetings" type="button">Refresh status</button></div><p id="booking-identity-note" class="booking-help"></p><div id="my-bookings" aria-live="polite"></div><details><summary>Recent meeting updates</summary><ul id="booking-update-list"></ul></details>
   <a id="admin-portal-link" class="admin-link" href="/admin" hidden>Open Admin portal</a>
 </dialog>
 <dialog id="company-signin" aria-labelledby="company-signin-title"><h2 id="company-signin-title">Company sign-in</h2><p>Use your invited company email. Sign-in stays active for seven days in this browser.</p><form id="company-signin-form"><label>Email<input id="company-email" type="email" required autocomplete="email"></label><button id="send-company-link" type="submit">Email me a sign-in link</button><button id="close-company-signin" type="button">Close</button><p id="company-signin-notice" role="status"></p></form><details id="password-signin-options"><summary>Sign in with a password</summary><p>Already set a password? Use it here. Otherwise, use a sign-in link once, then open Account &amp; password.</p><form id="password-signin-form"><label>Company email<input id="password-email" type="email" required autocomplete="username"></label><label>Password<input id="signin-password" type="password" required maxlength="256" autocomplete="current-password"></label><button type="submit">Sign in with password</button></form></details></dialog>
 <dialog id="account-dialog"><div class="viewer-heading"><h2>Your company account</h2><button id="close-account" type="button">Close</button></div><p id="account-summary"></p><p>Your browser keeps your company sign-in for seven days. Refreshing the page does not require another sign-in link. Sign out on shared devices.</p><details><summary>Set a password</summary><p>Use a new sign-in link first, then set your password here within five minutes. After that you can use email and password instead of requesting a link each time.</p><form id="password-setup-form"><label>New password<input id="setup-password" type="password" minlength="12" maxlength="256" required autocomplete="new-password"></label><label>Repeat password<input id="repeat-password" type="password" minlength="12" maxlength="256" required autocomplete="new-password"></label><button type="submit">Save password</button></form></details><p id="account-notice" role="status"></p></dialog>
+<aside class="booking-toast" aria-label="Meeting updates"><p id="booking-alert" role="alert" hidden></p><button id="dismiss-booking-alert" type="button">Dismiss meeting update</button></aside>
 </body>
 </html>

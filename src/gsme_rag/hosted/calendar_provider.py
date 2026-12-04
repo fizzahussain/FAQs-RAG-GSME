@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 from datetime import datetime, timezone
 from threading import Lock
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 import time
 
 import httpx
@@ -98,6 +98,28 @@ class GoogleCalendar:
             return [(parse_time(p["start"]), parse_time(p["end"])) for p in entry["busy"]]
         except (TypeError, KeyError, ValueError):
             raise CalendarUnavailable("Invalid calendar availability response") from None
+
+    def events(self, calendar_id, start, end):
+        params = {"timeMin":start.isoformat(),"timeMax":end.isoformat(),
+                  "singleEvents":"true","orderBy":"startTime","maxResults":250}
+        events=[]
+        for _ in range(4):
+            data=self._request("GET",f"calendars/{quote(calendar_id,safe='')}/events?{urlencode(params)}")
+            items=data.get("items",[])
+            if not isinstance(items,list) or any(not isinstance(e,dict) for e in items):
+                raise CalendarUnavailable("Invalid calendar event list")
+            for e in items:
+                if e.get("status")=="cancelled":continue
+                begin=e.get("start",{}).get("dateTime") or e.get("start",{}).get("date")
+                finish=e.get("end",{}).get("dateTime") or e.get("end",{}).get("date")
+                if not isinstance(begin,str) or not isinstance(finish,str):
+                    raise CalendarUnavailable("Calendar returned an event without dates")
+                events.append({"id":str(e.get("id","")),"title":str(e.get("summary") or "Busy")[:500],
+                               "starts_at":begin,"ends_at":finish})
+            token=data.get("nextPageToken")
+            if not token:return events
+            params["pageToken"]=token
+        raise CalendarUnavailable("Too many events for this calendar range. Choose a shorter range.")
 
     def get(self, calendar_id, event_id):
         return self._request("GET", f"calendars/{quote(calendar_id, safe='')}/events/{event_id}", missing=True)

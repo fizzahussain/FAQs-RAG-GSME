@@ -7,7 +7,7 @@
 <script defer src="/assets/evidence.js?v=0.19.10"></script>
 <script defer src="/assets/console.js?v=0.19.10"></script>
 </head>
-<body>
+<body data-company-operations="http://127.0.0.1:8020/admin">
 <a class="skip-link" href="#workspace">Skip to workspace</a>
 <div class="admin-shell">
 <aside class="admin-sidebar">
@@ -18,6 +18,10 @@
 <button id="tab-jobs" role="tab" aria-selected="false" aria-controls="panel-jobs" data-screen="jobs" tabindex="-1">Jobs &amp; logs <span>Track processing</span></button>
 <button id="tab-search" role="tab" aria-selected="false" aria-controls="panel-search" data-screen="search" tabindex="-1">Test search <span>Inspect retrieval &amp; ranks</span></button>
 <button id="tab-schedules" role="tab" aria-selected="false" aria-controls="panel-schedules" data-screen="schedules" tabindex="-1">Schedules <span>Check exact rows</span></button>
+<button id="tab-ops-requests" role="tab" aria-selected="false" aria-controls="panel-ops-requests" data-screen="ops-requests" tabindex="-1">Meetings <span>Approve or deny requests</span></button>
+<button id="tab-ops-calendar" role="tab" aria-selected="false" aria-controls="panel-ops-calendar" data-screen="ops-calendar" tabindex="-1">Calendar <span>Events and connection</span></button>
+<button id="tab-ops-team" role="tab" aria-selected="false" aria-controls="panel-ops-team" data-screen="ops-team" tabindex="-1">Team access <span>Staff roles and access</span></button>
+<button id="tab-ops-services" role="tab" aria-selected="false" aria-controls="panel-ops-services" data-screen="ops-services" tabindex="-1">Service status <span>Collector and storage</span></button>
 </nav>
 <div class="sidebar-help"><p>One place to manage your sources.</p><a href="/docs" target="_blank" rel="noopener">API reference · FastAPI ↗</a><a href="/">Source-search screen ↗</a><small>Local operator access only</small></div>
 </aside>
@@ -36,7 +40,11 @@
 <button id="connect">Connect workspace</button>
 <details><summary>Service details</summary><p class="muted">Restart the server after changing .env. Reviewer identity is needed only for manual decisions.</p><pre id="health"></pre></details>
 </details>
-<main>
+<main><section id="panel-ops-requests" role="tabpanel" aria-labelledby="tab-ops-requests" hidden><p class="muted">Company operations use your verified company Admin account. <a class="operations-link" href="http://127.0.0.1:8020/admin" target="_blank" rel="noopener">Open operations in a new tab</a></p><iframe id="ops-requests-frame" class="operations-frame" title="Company requests" loading="lazy"></iframe></section>
+<section id="panel-ops-calendar" role="tabpanel" aria-labelledby="tab-ops-calendar" hidden><p class="muted">Company operations use your verified company Admin account. <a class="operations-link" href="http://127.0.0.1:8020/admin" target="_blank" rel="noopener">Open operations in a new tab</a></p><iframe id="ops-calendar-frame" class="operations-frame" title="Company calendar" loading="lazy"></iframe></section>
+<section id="panel-ops-team" role="tabpanel" aria-labelledby="tab-ops-team" hidden><p class="muted">Company operations use your verified company Admin account. <a class="operations-link" href="http://127.0.0.1:8020/admin" target="_blank" rel="noopener">Open operations in a new tab</a></p><iframe id="ops-team-frame" class="operations-frame" title="Company team" loading="lazy"></iframe></section>
+<section id="panel-ops-services" role="tabpanel" aria-labelledby="tab-ops-services" hidden><p class="muted">Company operations use your verified company Admin account. <a class="operations-link" href="http://127.0.0.1:8020/admin" target="_blank" rel="noopener">Open operations in a new tab</a></p><iframe id="ops-services-frame" class="operations-frame" title="Company services" loading="lazy"></iframe></section>
+
 <section id="panel-documents" role="tabpanel" aria-labelledby="tab-documents">
 <div class="section-heading"><div><h2>Your library</h2><p class="muted">Choose a document to review, update or share. Older versions stay in its history.</p></div><div><button id="versions" class="secondary">Refresh library</button><button id="newUpload">+ Add document</button></div></div>
 <label for="documentSearch" class="sr-only">Find a document</label><input id="documentSearch" type="search" placeholder="Find a document by name…">

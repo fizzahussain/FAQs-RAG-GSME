@@ -72,6 +72,25 @@ class RetrievalTests(TestCase):
             with self.assertRaises(ProviderOperationError):
                 self.run_query(gemini_outage_fallback=True, min_rerank_score=.5)
 
+    def test_gemini_failure_preserves_source_matches_without_generating_answer(self):
+        from gsme_rag.retrieval import local_fallback
+        from gsme_rag.generation.answers import generate_answer, AnswerSettings
+        self.provider.external = self.reranker.external = True
+        self.provider.encode_tokens = Mock(side_effect=ProviderOperationError("quota",error_code="quota_exhausted"))
+        self.vectors.lexical_query.return_value=[SimpleNamespace(id="p1",score=1)]
+        gemini=Mock(model_version="gemini-test")
+        gemini.rank.side_effect=ProviderOperationError("unavailable",error_code="gemini_timeout")
+        with patch.dict(local_fallback._cooldowns,{},clear=True),patch("gsme_rag.retrieval.gemini_fallback.GeminiReranker",return_value=gemini):
+            result=self.run_query(gemini_outage_fallback=True)
+        self.assertEqual(result["reranking_status"],"source_matches_only")
+        self.assertTrue(result["results"])
+        self.assertIsNone(result["results"][0]["rerank_score"])
+        primary,fallback=Mock(),Mock()
+        answer=generate_answer("Question",result,lambda _:True,settings=AnswerSettings(),primary=primary,fallback=fallback)
+        self.assertEqual(answer["status"],"provider_unavailable")
+        self.assertEqual(answer["claims"],[])
+        primary.generate.assert_not_called();fallback.generate.assert_not_called()
+
     def test_local_candidate_limit_is_explicit_and_keeps_requested_top_k(self):
         from gsme_rag.retrieval import local_fallback
         self.provider.external = self.reranker.external = True

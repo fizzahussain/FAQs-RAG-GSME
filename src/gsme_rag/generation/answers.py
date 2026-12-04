@@ -559,6 +559,10 @@ def generate_answer(question, retrieval, current, settings=None, primary=None, f
              answer_fingerprint=response["answer_fingerprint"], cache_hit=response["cache_hit"])
         return response
 
+    if retrieval.get("reranking_status") == "source_matches_only":
+        response.update(status="provider_unavailable",text="AI search assistance is temporarily unavailable. You can read the matching source passages below. No generated answer was produced.")
+        response["reason"] = "gemini_unavailable_source_matches_only"
+        return finish()
     if retrieval.get("reranking_status") != "completed" or retrieval.get("synthetic"):
         response["reason"] = "synthetic_vectors" if retrieval.get("synthetic") else "reranking_not_completed"
         return finish()

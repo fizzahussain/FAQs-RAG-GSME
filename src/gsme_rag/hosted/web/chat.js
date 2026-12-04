@@ -264,8 +264,8 @@ function answerMessage(result) {
   if (result.retrieval_fallback_used) {
     const notice = document.createElement("p");
     notice.className = "muted";
-    notice.textContent = "Using local recovery while the search provider is unavailable. " +
-      (result.local_candidate_limit ? `Up to ${result.local_candidate_limit} candidates are locally reranked. ` : "") +
+    notice.textContent = "Using recovery search while the primary provider is unavailable. " +
+      (result.local_candidate_limit ? `Up to ${result.local_candidate_limit} source candidates were considered. ` : "") +
       "Results may differ from the normal service.";
     box.append(notice);
   }
@@ -273,7 +273,9 @@ function answerMessage(result) {
   // Search matches are not citations. Keep them explicitly separate on abstention.
   if (result.answer?.status !== "answered" && result.results?.length) {
     const matches = document.createElement("details"), title = document.createElement("summary");
-    title.textContent = "Search matches (not used in an answer)"; matches.append(title);
+    title.textContent = "Matching source passages (not a generated answer)";
+    matches.open = result.answer?.reason === "gemini_unavailable_source_matches_only";
+    matches.append(title);
     const seen = new Set();
     for (const item of result.results) {
       const key = JSON.stringify([item.source_sha256 || item.version_id, item.text]);
@@ -344,6 +346,8 @@ function clearPrivateState() {
   pendingMeeting = null;
   meetingDraftKey = null; meetingDraftSignature = "";
   $("my-bookings").replaceChildren();
+  $("booking-alert").textContent=""; $("booking-alert").hidden=true; $("booking-update-list").replaceChildren();
+  $("booking-updates").textContent="";
   $("meeting-resource").replaceChildren(); $("meeting-form").reset();
   $("account-dialog").close(); $("password-setup-form").reset(); $("password-signin-form").reset();
   $("company-signin-form").reset(); $("company-signin-notice").textContent = "";
@@ -794,7 +798,8 @@ const bookingState = state => ({proposed:"Draft", pending_approval:"Awaiting sta
   creating:"Approved; finishing Calendar booking", confirmed:"Confirmed", denied:"Denied",
   cancelling:"Cancelling", cancelled:"Cancelled", expired:"Expired", conflict:"Time conflict"})[state] || state;
 
-async function loadMeetings() {
+async function loadMeetings(quiet = false) {
+  const previousNotice = $("meetings-notice").textContent;
   const epoch = sessionEpoch;
   const [me, resources, bookings] = await Promise.all([
     credential || companySignedIn ? api("access/me").then(r => r.json()) : Promise.resolve({role:"guest"}),
@@ -838,6 +843,8 @@ async function loadMeetings() {
     $("my-bookings").append(row);
   }
   if (!bookings.bookings.length) $("my-bookings").textContent = "No requests yet. Choose a time above to get started.";
+  trackBookingChanges(bookings);
+  if (quiet) $("meetings-notice").textContent = previousNotice;
 
 }
 
@@ -884,6 +891,8 @@ $("open-meetings").onclick = async () => {
   $("meetings-dialog").showModal(); $("meetings-notice").textContent = "Loading your meetings…";
   try {
     if (!credential && !companySignedIn) await api("bookings/session", {method:"POST"});
+    bookingTracking = true;
+    try { sessionStorage.setItem("gsme-bookings-active","yes"); } catch {}
     await loadMeetings();
     if (!$("meeting-start").value) {
       const start = new Date(Date.now() + 3600000); start.setMinutes(Math.ceil(start.getMinutes() / 30) * 30, 0, 0);
@@ -895,12 +904,15 @@ $("open-meetings").onclick = async () => {
 };
 $("close-meetings").onclick = () => $("meetings-dialog").close();
 $("check-meeting").onclick = async () => {
+  const button=$("check-meeting");button.disabled=true;
+  $("meetings-notice").textContent="Checking Google Calendar availability...";
   try {
     for (const id of ["meeting-resource", "meeting-start", "meeting-end"]) if (!$(id).reportValidity()) return;
     const b = {resource_id:$("meeting-resource").value, starts_at:new Date($("meeting-start").value).toISOString(), ends_at:new Date($("meeting-end").value).toISOString()};
     const result = await companyJson(`calendar/resources/${b.resource_id}/availability`, {starts_at:b.starts_at, ends_at:b.ends_at});
     $("meetings-notice").textContent = result.available ? "Available now. Review your request to continue." : "This calendar is busy. Choose another time.";
   } catch (error) { $("meetings-notice").textContent = error.message; }
+  finally { button.disabled=false; }
 };
 $("meeting-form").onsubmit = async event => {
   event.preventDefault(); const epoch = sessionEpoch;
@@ -911,11 +923,14 @@ $("meeting-form").onsubmit = async event => {
       meetingDraftKey = crypto.randomUUID(); meetingDraftSignature = signature;
     }
     b.idempotency_key = meetingDraftKey;
-    const proposal = await companyJson("bookings/proposals", b);
+    b.confirmed = true;
+    const submitted = await companyJson("bookings/requests", b);
     if (epoch !== sessionEpoch) return;
+    pendingMeeting = null; $("meeting-proposal").hidden = true;
     await loadMeetings();
-    showMeetingProposal(proposal);
-    message("assistant", `Meeting proposal: ${proposal.title}, ${new Date(proposal.starts_at).toLocaleString()} to ${new Date(proposal.ends_at).toLocaleString()}. Use Submit for staff approval in Meetings, or reply yes to submit this request.`);
+    const text = `Request submitted: ${submitted.title}. We will notify you here when staff approve or deny it.`;
+    $("meetings-notice").textContent = text; bookingToast(text); message("assistant",text);
+
   } catch (error) { $("meetings-notice").textContent = error.message; }
   finally { button.disabled = false; }
 };
@@ -1000,3 +1015,34 @@ $("password-setup-form").onsubmit = async e => {
   try { const r=await companyJson("auth/password/setup",{password:$("setup-password").value});$("account-notice").textContent=r.message;
   }catch(e){$("account-notice").textContent=e.message;}finally{$("password-setup-form").reset();button.disabled=false;}
 };
+
+let bookingTracking = false;
+const bookingStates = new Map();
+try { bookingTracking = sessionStorage.getItem("gsme-bookings-active") === "yes"; } catch {}
+function bookingToast(text) {
+  $("booking-alert").textContent = text; $("booking-alert").hidden = false;
+  $("booking-updates").textContent = text;
+  const item=document.createElement("li");item.textContent=text;$("booking-update-list").prepend(item);
+  while($("booking-update-list").children.length>20)$("booking-update-list").lastChild.remove();
+}
+$("dismiss-booking-alert").onclick = () => { $("booking-alert").hidden = true; };
+function trackBookingChanges(data) {
+  const key = "gsme-booking-states:" + (data.scope || (companySignedIn ? "company" : "guest"));
+  let previous = bookingStates.get(key) || {};
+  try { const saved=JSON.parse(localStorage.getItem(key) || "null");if(saved && typeof saved==="object" && !Array.isArray(saved)) previous=saved; } catch {}
+  const next = {};
+  for (const b of data.bookings) {
+    next[b.id] = b.state;
+    if (["confirmed","denied","conflict","cancelled"].includes(b.state) && previous[b.id] !== b.state)
+      bookingToast(`${b.title}: ${bookingState(b.state)}. ${new Date(b.starts_at).toLocaleString()}`);
+  }
+  if(bookingStates.size>16)bookingStates.clear();bookingStates.set(key,next);
+  try { localStorage.setItem(key,JSON.stringify(next)); } catch {}
+}
+setInterval(async () => {
+  if (document.hidden || (!bookingTracking && !companySignedIn) || busy) return;
+  try {
+    if ($("meetings-dialog").open) await loadMeetings(true);
+    else { const epoch=sessionEpoch;const result=await (await api("bookings")).json();if(epoch===sessionEpoch)trackBookingChanges(result); }
+  } catch { /* A temporary outage must not clear the existing request list. */ }
+},30000);

@@ -15,6 +15,45 @@ from uuid import uuid4
 
 @skipUnless(os.getenv("GSME_TEST_BROWSER") == "yes", "Opt-in browser test needs Playwright and Edge")
 class CompanyBrowserTests(TestCase):
+    def test_original_console_tabs_embed_company_operations_and_real_calendar_view(self):
+        from playwright.sync_api import sync_playwright, expect
+        base=Path(__file__).parents[1]/"src/gsme_rag"
+        hosted=base/"hosted/web";operator=base/"storage/web"
+        errors=[]
+        def handler(route):
+            path=urlsplit(route.request.url).path
+            if path=="/":
+                html=(operator/"index.html").read_text(encoding="utf-8").replace('data-company-operations="http://127.0.0.1:8020/admin"','data-company-operations="/company"')
+                html=html.replace('href="/assets/','href="/operator/assets/').replace('src="/assets/','src="/operator/assets/')
+                return route.fulfill(content_type="text/html",body=html)
+            if path=="/company":return route.fulfill(content_type="text/html",body=(hosted/"admin.html").read_text(encoding="utf-8"))
+            if path.startswith(("/assets/","/operator/assets/")):
+                folder=operator if path.startswith("/operator/") else hosted
+                return route.fulfill(content_type="text/css" if path.endswith("css") else "application/javascript",body=(folder/Path(path).name).read_text(encoding="utf-8"))
+            data={"/api/access/me":{"role":"admin"},"/api/calendar/resources":{"enabled":True,"resources":[{"id":"test","name":"Team","timezone":"Asia/Karachi"}]},
+                  "/api/bookings/review":{"bookings":[]},"/api/access/members":{"members":[]},"/api/integrations/muse/schedules":{"enabled":False,"sources":[]},"/health/ready":{"checks":{"postgres":True}}}
+            if path.endswith("/events"):
+                start=datetime.fromisoformat(route.request.post_data_json["starts_at"].replace("Z","+00:00"))+timedelta(hours=10)
+                result={"timezone":"Asia/Karachi","events":[{"title":"Synthetic calendar event","starts_at":start.isoformat(),"ends_at":(start+timedelta(hours=1)).isoformat()}]}
+            else:result=data[path]
+            route.fulfill(content_type="application/json",body=json.dumps(result))
+        with sync_playwright() as p:
+            browser=p.chromium.launch(channel="msedge",headless=True)
+            try:
+                page=browser.new_page();page.on("pageerror",lambda e:errors.append(str(e)));page.route("**/*",handler)
+                page.goto("http://localhost/")
+                page.locator("#tab-ops-calendar").click()
+                expect(page.locator("#connection")).to_be_hidden()
+                frame=page.frame_locator("#ops-calendar-frame")
+                expect(frame.locator("#calendar-week")).to_contain_text("Synthetic calendar event")
+                page.locator("#tab-ops-team").click()
+                expect(page.frame_locator("#ops-team-frame").locator("#team")).to_be_visible()
+                page.locator("#tab-documents").click()
+                expect(page.locator("#panel-documents")).to_be_visible()
+                expect(page.locator("#connection")).to_be_visible()
+                self.assertFalse(errors,errors)
+            finally:browser.close()
+
     def test_signin_proposal_confirmation_and_signout(self):
         from playwright.sync_api import sync_playwright, expect
         web = Path(__file__).parents[1] / "src/gsme_rag/hosted/web"
@@ -84,6 +123,13 @@ class CompanyBrowserTests(TestCase):
                 data = {"available":True}
             elif path == "/api/bookings":
                 data = {"bookings":list(proposal.values())}
+            elif path.endswith("/events"):
+                data = {"timezone":"Asia/Karachi","events":[]}
+            elif path == "/api/bookings/requests":
+                body = route.request.post_data_json
+                data = dict(body,id=booking_id,state="pending_approval",expires_at="2030-01-01T00:00:00Z")
+                proposal[booking_id]=data
+                writes.append({"confirmed":body["confirmed"]})
             elif path == "/api/bookings/proposals":
                 body = route.request.post_data_json
                 data = dict(body, id=booking_id, state="proposed", expires_at="2030-01-01T00:00:00Z")
@@ -144,14 +190,9 @@ class CompanyBrowserTests(TestCase):
                 page.locator("#check-meeting").click()
                 expect(page.locator("#meetings-notice")).to_contain_text("Available now")
                 page.locator("#meeting-form button[type=submit]").click()
-                expect(page.locator("#meeting-proposal")).to_be_visible()
+                expect(page.locator("#meeting-proposal")).to_be_hidden()
                 expect(page.locator("#my-bookings")).to_contain_text("Test meeting")
-                expect(page.locator("#my-bookings")).to_contain_text("Draft")
-                self.assertFalse(writes)
-                page.locator("#close-meetings").click()
-                page.locator("#question").fill("yes, let's do it")
-                page.locator("#question").press("Enter")
-                expect(page.locator("#messages")).to_contain_text("Request submitted for staff approval")
+                expect(page.locator("#booking-alert")).to_contain_text("Request submitted")
                 self.assertEqual(writes, [{"confirmed":True}])
                 expect(page.locator("#my-bookings")).to_contain_text("Awaiting staff approval")
                 page.reload()
@@ -182,9 +223,19 @@ class CompanyBrowserTests(TestCase):
                 expect(page.locator("#admin-notice")).to_contain_text("Request denied")
                 self.assertEqual(calendar_writes,[booking_id])
                 self.assertEqual(proposal[denied_id]["state"],"denied")
+                page.clock.install()
                 page.goto("http://localhost/")
+                expect(page.locator("#signout")).to_be_visible()
+                page.clock.fast_forward(31000)
+                expect(page.locator("#booking-alert")).to_contain_text("Denied request: Denied")
+                page.locator("#open-meetings").click()
+                expect(page.locator("#my-bookings")).to_contain_text("Confirmed")
+                expect(page.locator("#booking-alert")).to_contain_text("Denied request: Denied")
+                page.locator("#close-meetings").click()
                 page.locator("#signout").click()
                 expect(page.locator("#my-bookings")).to_be_empty()
+                expect(page.locator("#booking-alert")).to_be_hidden()
+                expect(page.locator("#booking-update-list")).to_be_empty()
                 expect(page.locator("#meeting-title")).to_have_value("")
                 page.locator("#open-meetings").click()
                 expect(page.locator("#guest-booking-contact")).to_be_visible()
@@ -194,9 +245,8 @@ class CompanyBrowserTests(TestCase):
                 page.locator("#meeting-start").fill(start.strftime("%Y-%m-%dT%H:%M"))
                 page.locator("#meeting-end").fill((start+timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M"))
                 page.locator("#meeting-form button[type=submit]").click()
-                expect(page.locator("#meeting-proposal")).to_be_visible()
-                page.locator("#confirm-meeting").click()
-                expect(page.locator("#messages")).to_contain_text("Request submitted for staff approval: Guest discussion")
+                expect(page.locator("#meeting-proposal")).to_be_hidden()
+                expect(page.locator("#messages")).to_contain_text("Request submitted: Guest discussion")
                 self.assertEqual(proposal[booking_id]["requester_email"],"visitor@example.test")
                 self.assertEqual(proposal[booking_id]["state"],"pending_approval")
                 self.assertEqual(calendar_writes,[booking_id])

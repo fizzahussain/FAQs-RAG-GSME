@@ -111,6 +111,19 @@ class DeploymentTests(TestCase):
                 factory.assert_called_once_with(settings, hosted, store=store)
                 self.assertIs(result, app)
                 self.assertTrue(any(getattr(route, "path", None) == "/operator" for route in app.routes))
+                from gsme_rag.observability import emit
+                emit("rerank.gemini.failed", status=503, failure_reason="provider_unavailable")
+                log = (settings.data_dir / "logs" / "console.log").read_text(encoding="utf-8")
+                self.assertIn('"event": "rerank.gemini.failed"', log)
+                self.assertIn('"status": 503', log)
+                self._close_console_logs()
+
+    def _close_console_logs(self):
+        from gsme_rag.observability import LOGGER
+        for handler in list(LOGGER.handlers):
+            if getattr(handler, "_gsme_operator_handler", False):
+                LOGGER.removeHandler(handler)
+                handler.close()
 
     def test_combined_runtime_keeps_chat_assets_separate_and_docs_behind_operator_gate(self):
         with TemporaryDirectory() as temporary:
@@ -137,3 +150,4 @@ class DeploymentTests(TestCase):
                     self.assertIn("https://cdn.jsdelivr.net", docs.headers["content-security-policy"])
                     self.assertNotIn("unsafe-inline", client.get("/").headers["content-security-policy"])
                     self.assertEqual(client.get("/operator/openapi.json", auth=auth).status_code, 200)
+                self._close_console_logs()

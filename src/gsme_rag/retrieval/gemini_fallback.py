@@ -2,6 +2,9 @@
 
 import json
 import os
+import time
+from hashlib import sha256
+from threading import Lock
 
 import httpx
 
@@ -11,6 +14,10 @@ from gsme_rag.generation.streaming import strict_loads
 from gsme_rag.storage.providers import ProviderOperationError
 from gsme_rag.observability import emit
 from .reranking import RankedPassage, validate_ranking
+
+
+_outages = {}
+_outage_lock = Lock()
 
 
 class GeminiReranker:
@@ -34,13 +41,23 @@ class GeminiReranker:
                       "type": "object", "additionalProperties": False, "required": ["index", "score"],
                       "properties": {"index": {"type": "integer"},
                                      "score": {"type": "number", "minimum": 0, "maximum": 1}}}}}}
+        circuit = sha256((self.model+os.environ["GEMINI_API_KEY"]).encode()).hexdigest()
+        with _outage_lock:
+            if _outages.get(circuit,0)>time.monotonic():
+                raise ProviderOperationError("Gemini is cooling down after a failed request",error_code="gemini_cooldown")
+        def unavailable(code):
+            with _outage_lock:
+                if len(_outages)>128:_outages.clear()
+                _outages[circuit]=time.monotonic()+(120 if code=="gemini_rate_limit" else 60)
+            emit("rerank.gemini.failed",backend="gemini",model=self.model,failure_reason=code)
+            return ProviderOperationError(GEMINI_SEARCH_ERRORS[code],error_code=code)
         failure = "gemini_ranking_invalid"
         generation = {"temperature": 0, "maxOutputTokens": 8192,
                       "responseMimeType": "application/json", "responseJsonSchema": schema}
         if self.model.startswith(("gemini-3", "gemini-4")):
             generation["thinkingConfig"] = {"thinkingLevel": "low"}
         try:
-            with httpx.Client(timeout=self.settings.timeout, follow_redirects=False) as client:
+            with httpx.Client(timeout=httpx.Timeout(min(self.settings.timeout,15),connect=5), follow_redirects=False) as client:
                 response = client.post(
                     f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
                     headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]}, json={
@@ -54,7 +71,7 @@ class GeminiReranker:
                     failure = {400:"gemini_request_invalid",401:"gemini_credentials",403:"gemini_credentials",
                                404:"gemini_model_unavailable",429:"gemini_rate_limit"}.get(response.status_code,"gemini_provider_unavailable")
                     emit("rerank.gemini.failed", backend="gemini", model=self.model, status=response.status_code, failure_reason=failure)
-                    raise ProviderOperationError(GEMINI_SEARCH_ERRORS[failure], error_code=failure)
+                    raise unavailable(failure)
                 response.raise_for_status()
                 candidate = response.json()["candidates"][0]
                 if candidate.get("finishReason") != "STOP":
@@ -65,16 +82,17 @@ class GeminiReranker:
                 return validate_ranking([RankedPassage(item["index"], item["score"]) for item in scores], len(documents))
         except httpx.TimeoutException:
             emit("rerank.gemini.failed", backend="gemini", model=self.model, failure_reason="gemini_timeout")
-            raise ProviderOperationError(GEMINI_SEARCH_ERRORS["gemini_timeout"], error_code="gemini_timeout") from None
+            raise unavailable("gemini_timeout") from None
         except httpx.TransportError:
             emit("rerank.gemini.failed", backend="gemini", model=self.model, failure_reason="gemini_provider_unavailable")
-            raise ProviderOperationError(GEMINI_SEARCH_ERRORS["gemini_provider_unavailable"], error_code="gemini_provider_unavailable") from None
+            raise unavailable("gemini_provider_unavailable") from None
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError):
             emit("rerank.gemini.failed", backend="gemini", model=self.model, failure_reason=failure)
-            raise ProviderOperationError(GEMINI_SEARCH_ERRORS[failure], error_code=failure) from None
+            raise unavailable(failure) from None
 
 
 GEMINI_SEARCH_ERRORS = {
+    "gemini_cooldown": "Gemini is recovering from an outage. Source matches remain available below.",
     "gemini_rate_limit": "Gemini's quota or rate limit was reached. Check the Gemini project's available quota before retrying.",
     "gemini_credentials": "Gemini rejected the API key or project permissions. Ask an administrator to check the Render Gemini configuration.",
     "gemini_model_unavailable": "The configured Gemini model is unavailable for this project. Check GSME_GEMINI_MODEL.",

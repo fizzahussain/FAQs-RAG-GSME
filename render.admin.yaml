@@ -1,0 +1,43 @@
+# Additive: deploy only this new service. Existing core, disk, DB and collector stay put.
+# First configure GSME_ADMIN_GATEWAY_SECRET on gsme-muse (32+ random characters).
+# After this service exists, set GSME_ADMIN_ORIGIN on gsme-muse to its public HTTPS URL.
+services:
+  - type: web
+    name: gsme-muse-admin
+    runtime: docker
+    branch: dev
+    region: oregon
+    plan: starter
+    dockerfilePath: ./Dockerfile.admin
+    healthCheckPath: /health/live
+    envVars:
+      - key: GSME_ADMIN_BACKEND_HOSTPORT
+        fromService:
+          type: web
+          name: gsme-muse
+          property: hostport
+      - key: GSME_HOSTED_TENANT
+        fromService:
+          type: web
+          name: gsme-muse
+          envVarKey: GSME_HOSTED_TENANT
+      - key: GSME_HOSTED_ORIGIN
+        fromService:
+          type: web
+          name: gsme-muse
+          envVarKey: GSME_HOSTED_ORIGIN
+      - key: GSME_ADMIN_ORIGIN
+        fromService:
+          type: web
+          name: gsme-muse-admin
+          envVarKey: RENDER_EXTERNAL_URL
+      - key: GSME_ADMIN_GATEWAY_SECRET
+        fromService:
+          type: web
+          name: gsme-muse
+          envVarKey: GSME_ADMIN_GATEWAY_SECRET
+      - key: GSME_REVIEW_AUTH_TOKEN
+        fromService:
+          type: web
+          name: gsme-muse
+          envVarKey: GSME_REVIEW_AUTH_TOKEN

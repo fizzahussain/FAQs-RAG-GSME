@@ -193,10 +193,31 @@ def retrieve(store, vectors, provider, reranker, settings, tenant_id: str, quest
             return GeminiReranker()
         return OllamaReranker()
 
+    source_matches_only = False
+    def rank_recovery(documents):
+        nonlocal source_matches_only
+        active = recovery_reranker()
+        try:
+            return active, validate_ranking(active.rank(plan.variants[0],documents),len(documents))
+        except ProviderOperationError as error:
+            if not options.gemini_outage_fallback:
+                raise
+            source_matches_only = True
+            report["warnings"].append("gemini_unavailable_source_matches_only")
+            report["recovery_failure"] = error.error_code
+            emit("retrieval.source_matches_only",backend="lexical",failure_reason=error.error_code)
+            # Preserve authorized retrieval order only. These are not model
+            # relevance scores, and they must never authorize answer generation.
+            from .reranking import RankedPassage
+            return active, [RankedPassage(i,0.0) for i in range(len(documents))]
+
     active_reranker = recovery_reranker() if local_mode else reranker
     try:
         with operation("retrieval.rerank", request_id=report["request_id"], candidates=len(candidates), model=active_reranker.model_version):
-            ranked = validate_ranking(active_reranker.rank(plan.variants[0], documents), len(candidates))
+            if local_mode and options.gemini_outage_fallback:
+                active_reranker, ranked = rank_recovery(documents)
+            else:
+                ranked = validate_ranking(active_reranker.rank(plan.variants[0], documents), len(candidates))
     except ProviderOperationError as error:
         if local_mode or not (outage_enabled and provider.external and record_outage(outage_key, error)):
             raise
@@ -204,12 +225,11 @@ def retrieve(store, vectors, provider, reranker, settings, tenant_id: str, quest
         use_local("reranking", error)
         bound_local_candidates()
         documents = [row["evidence_text"] for _, _, row in candidates]
-        active_reranker = recovery_reranker()
-        ranked = validate_ranking(active_reranker.rank(plan.variants[0], documents), len(candidates))
+        active_reranker, ranked = rank_recovery(documents)
     report["reranker_model"] = active_reranker.model_version
     report["rerank_input_count"] = len(candidates)
     timings["reranking"] = round((time.perf_counter() - phase) * 1000, 3)
-    report["reranking_status"] = "completed"
+    report["reranking_status"] = "source_matches_only" if source_matches_only else "completed"
     report["candidate_count"] = len(candidates)
     report["rerank_usage"] = getattr(active_reranker, "last_usage", {})
     phase = time.perf_counter()
@@ -241,7 +261,7 @@ def retrieve(store, vectors, provider, reranker, settings, tenant_id: str, quest
             report["reranked_candidates"].append({"version_id": str(row["version_id"]),
                 "chunk_id": row["source_chunk_id"], "source_file": row["source_file"],
                 "page_start": row["source_page_start"], "retrieval_rank": item.index + 1,
-                "retrieval_score": float(hit.score), "rerank_rank": rank, "rerank_score": item.score})
+                "retrieval_score": float(hit.score), "rerank_rank": rank, "rerank_score": None if source_matches_only else item.score})
     emit("retrieval.ranking", request_id=report["request_id"], hits=len(hits), candidates=len(candidates),
          ranked_chunks=[{key: r[key] for key in ("version_id", "chunk_id", "retrieval_rank", "rerank_rank", "rerank_score")}
                         for r in report["reranked_candidates"]])
@@ -274,7 +294,7 @@ def retrieve(store, vectors, provider, reranker, settings, tenant_id: str, quest
         if not complete:
             report["warnings"].append("split_unit_incomplete_or_over_context_budget")
         record.update(retrieval_rank=item.index + 1, retrieval_score=float(hit.score),
-                      rerank_rank=rank, rerank_score=item.score, supporting_evidence=support,
+                      rerank_rank=rank, rerank_score=None if source_matches_only else item.score, supporting_evidence=support,
                       context_parts=sorted([evidence_record(row), *support], key=lambda part: part["part_index"]),
                       context_complete=complete)
         report["results"].append(record)

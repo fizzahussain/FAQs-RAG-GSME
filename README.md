@@ -683,3 +683,71 @@ without logging provider bodies or document text. Reranking uses low thinking on
 Gemini 3/4 and an 8192-token output budget; it still rejects incomplete or invalid
 rankings. The request ID and `rerank.gemini.failed` reason identify the actual
 provider failure; a generic `retrieval.rerank.failed` event alone cannot establish it.
+
+### Separate deployment of the original admin console
+
+Use `render.admin.yaml` for the new admin deployment. This is additive: it adds
+only `gsme-muse-admin`; it does not move or recreate the existing disk, PostgreSQL,
+Qdrant, main web service or schedule collector. `Dockerfile.admin` packages a small
+admin gateway. The image packages the original console and its new operation tabs for independent
+UI deployments. Its APIs remain on the existing backend so both sites operate on
+the same stored data.
+New Meetings, Calendar, Team access and Service status tabs embed the company
+operations module inside the original console. Existing document processing and
+source review remain available. Local 8010 users can open the 8020 operations
+module in a new tab; the local operator boundary remains loopback-only.
+
+Deployment sequence (requires Render dashboard access):
+
+1. Deploy the latest `dev` commit to the existing `gsme-muse` service first.
+2. On that service, add `GSME_ADMIN_GATEWAY_SECRET` with a fresh random value of
+   at least 32 characters. Keep `GSME_HOSTED_ADMIN_ENABLED=yes` and the existing
+   `GSME_REVIEW_AUTH_TOKEN`; do not rotate it merely for this deployment.
+3. Create a new Blueprint using `render.admin.yaml` on `dev`, in the same workspace
+   and region as `gsme-muse`. It references that existing service for private
+   hostport and environment settings. Do not use `render.separated.yaml`.
+4. Add the new admin service's exact HTTPS URL as `GSME_ADMIN_ORIGIN` on the
+   existing `gsme-muse` service and redeploy it. The new service derives its own
+   origin from `RENDER_EXTERNAL_URL`. Only set the core's admin origin after the
+   new service is created, to avoid redirecting users to an unavailable address.
+5. In Supabase Auth URL Configuration, add the exact new admin callback URL
+   `<admin HTTPS URL>/api/auth/callback` to the redirect allowlist. Preserve the
+   main site's existing callback and Site URL.
+6. Open the new admin URL with the existing operator credentials. For company
+   operations, sign in with the invited company Admin account on this hostname.
+   Password sign-in is supported. Cookies are intentionally scoped separately
+   to the two hosts. Another administrator must still review your own requests.
+
+The gateway validates its public host and the browser Origin, authenticates the
+operator, injects its own private transport credential, and streams responses
+from one fixed private backend. Company APIs never receive Basic operator auth
+as a company identity: they still require the verified company cookie and role.
+The backend only accepts the separate callback origin when the configured gateway
+secret matches. Once enabled, the main `/admin` redirects to the new admin URL,
+and direct remote `/operator/` access is rejected unless it comes through the
+trusted admin gateway. The original `/operator/docs` API reference is available
+on the new admin host. Do not put secrets in browser JavaScript or this YAML.
+
+Meeting requests now submit directly from the form with one explicit action.
+The server checks availability and preserves idempotency before marking the
+request pending approval. The optional Check availability action stays in the
+same form. Approval/denial alerts appear in-app and request status polls every
+30 seconds while the page is visible; the request list is durable in PostgreSQL.
+Recent update text is cleared on sign-out. A closed page does not receive push
+notifications, and email delivery is not configured. No attendee invitation or
+Google Meet link is implied. The staff Calendar tab reads actual Google events
+for a bounded week through an admin-only API; credentials must have calendar
+read permission as well as existing booking permissions.
+
+Gemini search now caps each read timeout at 15 seconds and opens a short cooldown
+after provider failures. If Gemini cannot rank authorized candidates, the app
+shows source matches with no model relevance score and no generated answer.
+Access/approval checks and the existing calibrated Cohere threshold remain in
+force. This improves outage behavior; it does not restore an external project's
+quota or guarantee Gemini availability. Query/source text and provider response
+bodies are never included in the safe error diagnostics.
+The managed-service entry point also initializes console logging even when it
+supplies an existing store. This makes INFO-level `rerank.gemini.failed` events
+with safe status/reason fields visible in service logs and the operator log view.
+
+Render reference: https://render.com/docs/blueprint-spec#referencing-service-properties

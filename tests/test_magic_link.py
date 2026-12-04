@@ -115,6 +115,16 @@ class MagicLinkSessionTests(TestCase):
         self.auth.set_password.side_effect=None
         self.assertEqual(self.client.post("/api/auth/password/setup",json=body,headers=HEADERS).status_code,200)
 
+    def test_only_trusted_admin_gateway_changes_magic_link_callback_origin(self):
+        admin="https://admin.example.test";secret="synthetic-trusted-admin-gateway-32-characters"
+        with patch.dict(os.environ,{"GSME_ADMIN_ORIGIN":admin,"GSME_ADMIN_GATEWAY_SECRET":secret}):
+            headers={**HEADERS,"X-GSME-Admin-Origin":admin,"X-GSME-Admin-Gateway":"forged"}
+            self.client.post("/api/auth/link",json={"email":"invited@example.test"},headers=headers)
+            self.assertEqual(self.auth.send_link.call_args.args[1],ORIGIN+"/api/auth/callback")
+            headers["X-GSME-Admin-Gateway"]=secret
+            self.client.post("/api/auth/link",json={"email":"invited@example.test"},headers=headers)
+            self.assertEqual(self.auth.send_link.call_args.args[1],admin+"/api/auth/callback")
+
     def test_browser_bound_pkce_creates_hashed_persistent_session_and_logout_revokes(self):
         self.assertEqual(self.request_link().status_code, 200)
         verifier = self.client.cookies.get("__Host-gsme_pkce")

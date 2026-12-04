@@ -2,6 +2,7 @@
 
 import re
 import secrets
+from datetime import datetime, timedelta
 from base64 import urlsafe_b64encode
 from hashlib import sha256
 from typing import Literal
@@ -16,6 +17,7 @@ from gsme_rag.observability import emit
 from gsme_rag.schedules.sync import MuseScheduleSync, sync_mode
 from gsme_rag.schedules.sync import enabled as muse_sync_enabled
 
+from .admin_boundary import trusted_admin_origin
 from .bookings import (
     BookingProposal,
     BookingService,
@@ -48,6 +50,16 @@ class PasswordSignIn(CodeRequest):
 class PasswordSetup(BaseModel):
     model_config = ConfigDict(extra="forbid")
     password: SecretStr = Field(min_length=12, max_length=256)
+
+
+class MeetingRequest(BookingProposal):
+    confirmed: Literal[True]
+
+
+class CalendarView(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    starts_at: datetime
+    ends_at: datetime
 
 
 class RoleAssignment(BaseModel):
@@ -139,7 +151,7 @@ def company_router(store, tenant, identity, provider, auth, rate, origin, guest_
         rate("signin-email:" + sha256(body.email.strip().casefold().encode()).hexdigest(), 1)
         verifier = secrets.token_urlsafe(48)
         challenge = urlsafe_b64encode(sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-        identity_call(lambda: auth.send_link(body.email, origin + "/api/auth/callback", challenge))
+        identity_call(lambda: auth.send_link(body.email, (trusted_admin_origin(request) or origin) + "/api/auth/callback", challenge))
         response = JSONResponse({"message": "If this address is eligible, a sign-in link has been sent. Open the newest link in this browser."})
         response.set_cookie(pkce_cookie, verifier, max_age=3600, secure=secure, httponly=True, samesite="lax", path="/")
         return response
@@ -287,7 +299,7 @@ def company_router(store, tenant, identity, provider, auth, rate, origin, guest_
         with store.connect() as db:
             rows = db.execute("SELECT * FROM calendar_bookings WHERE tenant_id=%s AND owner_subject=%s ORDER BY created_at DESC LIMIT 100",
                               (tenant, principal.subject)).fetchall()
-        return {"bookings": [public_booking(row) for row in rows]}
+        return {"scope":principal.subject,"bookings": [public_booking(row) for row in rows]}
 
     @router.get("/bookings/review", tags=["Booking approval"])
     def review_queue(principal=Depends(admin)):
@@ -308,6 +320,25 @@ def company_router(store, tenant, identity, provider, auth, rate, origin, guest_
     def deny(booking_id: UUID, body: Confirmation, principal=Depends(admin)):
         rate("booking-review:" + principal.subject, 20)
         return bookings.deny(principal, booking_id)
+
+    @router.post("/bookings/requests", tags=["Booking commands"], status_code=201)
+    def submit_request(body: MeetingRequest, principal=Depends(booking_member)):
+        proposal = bookings.propose(principal, BookingProposal.model_validate(body.model_dump(exclude={"confirmed"})))
+        if proposal["state"] == "proposed":
+            result = bookings.availability(body.resource_id, TimeWindow(starts_at=body.starts_at,ends_at=body.ends_at))
+            if not result["available"]:
+                raise HTTPException(409,"That time is no longer available. Choose another time.")
+        return bookings.confirm(principal, proposal["id"])
+
+    @router.post("/calendar/resources/{resource_id}/events", tags=["Calendar administration"])
+    def calendar_events(resource_id: UUID, body: CalendarView, principal=Depends(admin)):
+        if (body.starts_at.utcoffset() is None or body.ends_at.utcoffset() is None
+                or not timedelta(0) < body.ends_at-body.starts_at <= timedelta(days=31)):
+            raise HTTPException(422,"Choose a calendar range of up to 31 days with timezone offsets")
+        rate("calendar-events:"+principal.subject,30)
+        with store.connect() as db:
+            resource = bookings._resource(db, resource_id)
+        return {"timezone":resource["timezone"],"events":provider.events(resource["calendar_id"],body.starts_at,body.ends_at)}
 
     @router.post("/bookings/proposals", tags=["Booking commands"], status_code=201)
     def propose(body: BookingProposal, principal=Depends(booking_member)):

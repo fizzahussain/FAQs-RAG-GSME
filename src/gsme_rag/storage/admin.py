@@ -211,6 +211,9 @@ def create_admin_app(settings: Settings | None = None, store: EvidenceStore | No
     @app.middleware("http")
     async def local_only(request: Request, call_next):
         if remote_origin:
+            from gsme_rag.hosted.admin_boundary import admin_origin, trusted_admin_origin
+            if admin_origin() and not trusted_admin_origin(request):
+                return JSONResponse({"detail":"Use the dedicated admin deployment"},status_code=403)
             # Protect HTML, assets, docs and every API, not only mutation routes.
             # Browser Basic credentials remain scoped to /operator/ over HTTPS.
             valid = False
@@ -278,6 +281,10 @@ def create_admin_app(settings: Settings | None = None, store: EvidenceStore | No
         content = (web / filename).read_text(encoding="utf-8")
         # These are fixed same-service links in packaged HTML, not user input.
         content = content.replace('href="/', f'href="{prefix}/').replace('src="/', f'src="{prefix}/')
+        from gsme_rag.hosted.admin_boundary import trusted_admin_origin
+        operations = "/company" if trusted_admin_origin(request) else "/company-operations"
+        content = content.replace('data-company-operations="http://127.0.0.1:8020/admin"',
+                                  'data-company-operations="'+operations+'"')
         content = content.replace("Local operator access only", "Authenticated operator access")
         content = content.replace("Enter your local operator token from .env.",
                                   "Signed in as operator. The token field can remain empty.")
@@ -328,7 +335,7 @@ def create_admin_app(settings: Settings | None = None, store: EvidenceStore | No
         if path.is_symlink() or not path.resolve().is_relative_to(settings.data_dir.resolve()):
             raise HTTPException(404, "Operator log unavailable")
         if not path.is_file():
-            return {"entries": [], "note": "Logs appear after starting python -m gsme_rag.storage.admin"}
+            return {"entries": [], "note": "No application logs have been written yet. Check the service logging configuration."}
         lines = deque(maxlen=limit)
         # Inspect only the four fixed rotating files, never a browser-given path.
         for candidate in [path.with_name('console.log.'+str(n)) for n in (3,2,1)] + [path]:

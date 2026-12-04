@@ -85,6 +85,27 @@ class GuestBookingTests(TestCase):
         self.assertEqual(approved.json()["state"],"confirmed")
         self.assertEqual(self.provider.writes,1)
 
+    def test_single_submit_is_idempotent_and_keeps_staff_approval(self):
+        self.client.post("/api/bookings/session",headers=HEADERS)
+        body={**self.body,"confirmed":True}
+        first=self.client.post("/api/bookings/requests",headers=HEADERS,json=body)
+        self.assertEqual(first.status_code,201,first.text)
+        self.assertEqual(first.json()["state"],"pending_approval")
+        second=self.client.post("/api/bookings/requests",headers=HEADERS,json=body)
+        self.assertEqual(second.json()["id"],first.json()["id"])
+        self.assertEqual(self.provider.writes,0)
+        self.assertEqual(self.other.post("/api/bookings/requests",headers=HEADERS,json=body).status_code,401)
+
+    def test_calendar_events_are_staff_only(self):
+        self.client.post("/api/bookings/session",headers=HEADERS)
+        path=f"/api/calendar/resources/{self.body['resource_id']}/events"
+        body={"starts_at":self.body["starts_at"],"ends_at":self.body["ends_at"]}
+        self.assertEqual(self.client.post(path,headers=HEADERS,json=body).status_code,401)
+        self.provider.events=Mock(return_value=[{"id":"test-event","title":"Synthetic"}])
+        result=self.client.post(path,headers={**HEADERS,"Authorization":"Bearer staff"},json=body)
+        self.assertEqual(result.status_code,200,result.text)
+        self.assertEqual(result.json()["events"][0]["id"],"test-event")
+
     def test_booking_cookie_does_not_enable_company_access_or_uploads(self):
         self.client.post("/api/bookings/session",headers=HEADERS)
         for path in ("/api/access/me","/api/access/members","/api/bookings/review"):

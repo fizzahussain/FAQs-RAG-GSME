@@ -1,0 +1,71 @@
+"""Independent admin deployment keeps original operator and company gates."""
+
+import os
+from unittest import TestCase
+from unittest.mock import patch
+
+import httpx
+from fastapi.testclient import TestClient
+from starlette.requests import Request
+
+from gsme_rag.hosted.admin_gateway import create_admin_gateway_app
+from gsme_rag.hosted.admin_boundary import trusted_admin_origin
+
+
+ORIGIN = "https://admin.example.test"
+CORE = "https://muse.example.test"
+SECRET = "synthetic-admin-gateway-secret-32-characters"
+TOKEN = "synthetic-original-operator-token-32-characters"
+
+
+class AdminGatewayTests(TestCase):
+    def app(self, handler):
+        return create_admin_gateway_app("core:10000",ORIGIN,CORE,SECRET,TOKEN,
+                                        transport=httpx.MockTransport(handler))
+
+    def test_original_console_and_operations_share_core_without_operator_role_upgrade(self):
+        seen=[]
+        def handler(r):
+            seen.append(r)
+            return httpx.Response(200,stream=httpx.ByteStream(b"ok"),headers={
+                "set-cookie":"__Host-gsme_company=opaque; Secure; HttpOnly; Path=/"})
+        with TestClient(self.app(handler),base_url=ORIGIN) as client:
+            self.assertEqual(client.get("/").status_code,401)
+            self.assertEqual(client.get("/health/live").status_code,200)
+            client.auth=("operator",TOKEN)
+            page=client.get("/")
+            self.assertEqual(page.status_code,200)
+            self.assertIn('id="tab-documents"',page.text)
+            self.assertIn('id="tab-ops-calendar"',page.text)
+            self.assertIn('data-company-operations="/company"',page.text)
+            self.assertFalse(seen)
+            self.assertEqual(client.get("/operator/assets/console.js").status_code,200)
+            client.get("/operator/api/library")
+            self.assertEqual(seen[-1].url.path,"/operator/api/library")
+            self.assertTrue(seen[-1].headers["authorization"].startswith("Basic "))
+            response=client.post("/api/bookings/test/approve",json={"confirmed":True},headers={
+                "Origin":ORIGIN,"X-GSME-Session":"1","X-GSME-Admin-Gateway":"attacker"})
+            self.assertEqual(response.status_code,200)
+            self.assertNotIn("authorization",seen[-1].headers)
+            self.assertEqual(seen[-1].headers["origin"],CORE)
+            self.assertEqual(seen[-1].headers["x-gsme-admin-origin"],ORIGIN)
+            self.assertEqual(seen[-1].headers["x-gsme-admin-gateway"],SECRET)
+            self.assertIn("HttpOnly",response.headers["set-cookie"])
+            self.assertEqual(client.post("/api/access/members",json={},headers={"Origin":"https://evil.test"}).status_code,403)
+            page=client.get("/company?embedded=1")
+            self.assertIn("/assets/admin.js",page.text)
+            self.assertIn("frame-ancestors 'self'",page.headers["content-security-policy"])
+            self.assertIn('id="company-signin"',client.get("/?signin=1").text)
+            self.assertEqual(client.get("/internal/muse/schedules").status_code,404)
+
+    def test_only_matching_gateway_secret_can_select_the_admin_callback_origin(self):
+        def request(secret):
+            return Request({"type":"http","headers":[(b"x-gsme-admin-origin",ORIGIN.encode()),
+                (b"x-gsme-admin-gateway",secret.encode())]})
+        with patch.dict(os.environ,{"GSME_ADMIN_ORIGIN":ORIGIN,"GSME_ADMIN_GATEWAY_SECRET":SECRET}):
+            self.assertIsNone(trusted_admin_origin(request("forged")))
+            self.assertEqual(trusted_admin_origin(request(SECRET)),ORIGIN)
+
+    def test_public_backend_or_missing_secrets_rejected(self):
+        with self.assertRaises(ValueError):
+            create_admin_gateway_app("public.example.test:10000",ORIGIN,CORE,SECRET,TOKEN)

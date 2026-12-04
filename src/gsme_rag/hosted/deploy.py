@@ -2,6 +2,7 @@
 
 import os
 
+from gsme_rag.observability import configure_console_logging
 from gsme_rag.storage.config import from_env
 from gsme_rag.storage.postgres import EvidenceStore
 from .app import HostedSettings, create_hosted_app
@@ -12,6 +13,7 @@ def create_app():
     settings = from_env()
     hosted = HostedSettings.from_env()
     settings.data_dir.mkdir(parents=True, exist_ok=True)
+    configure_console_logging(settings.data_dir)
     store = EvidenceStore(settings.database_url)
     store.migrate()
     app = create_hosted_app(settings, hosted, store=store)

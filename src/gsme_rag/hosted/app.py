@@ -49,6 +49,7 @@ from .access import AccessStore, Principal
 from .identity import google_principal, IdentityUnavailable, InvalidIdentity
 from .sessions import browser_principal, create_browser_session, SESSION_SECONDS
 from .sessions import company_cookie, company_principal
+from .admin_boundary import admin_origin
 from .history import ChatHistory, source_keys
 from .streaming import answer_stream
 from .supabase import SupabaseAuth
@@ -338,6 +339,8 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
                 "connect-src 'self' https://accounts.google.com; frame-src 'self' blob: https://accounts.google.com; "
                 "style-src 'self' https://accounts.google.com/gsi/style; img-src 'self' data: blob:; "
                 "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"})
+        if request.url.path == "/company-operations" and response.status_code == 200:
+            response.headers["Content-Security-Policy"] = response.headers["Content-Security-Policy"].replace("frame-ancestors 'none'","frame-ancestors 'self'")
         if hosted.origin.startswith("https:"):
             response.headers["Strict-Transport-Security"] = "max-age=31536000"
         if response.status_code == 200 and request.url.path in {"/operator/docs", "/operator/redoc"}:
@@ -473,7 +476,15 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
 
     @app.get("/admin", include_in_schema=False)
     def company_admin_portal():
-        # Public shell only; every data/action endpoint enforces server-owned roles.
+        # Redirect people to the original console's separate deployment once enabled.
+        if admin_origin():
+            from fastapi.responses import RedirectResponse
+            return RedirectResponse(admin_origin(),status_code=303)
+        return FileResponse(web / "admin.html")
+
+    @app.get("/company-operations", include_in_schema=False)
+    def company_operations():
+        # Shell only; every data/action API still requires the company Admin role.
         return FileResponse(web / "admin.html")
 
     @app.get("/health/live", include_in_schema=False)

@@ -16,6 +16,12 @@ async function loadAdmin(){
  $("calendar-connection").textContent = !resources.enabled ? "Google Calendar credentials still need to be configured on the server." : resources.resources.length ? "Calendar connection configured. Availability is checked with Google when a visitor requests a time." : "One more step: add your booking calendar below so visitors can request a meeting.";
  $("calendar-setup").open = !resources.resources.length;
  $("calendar-list").replaceChildren(...resources.resources.map(r=>card(r.name,r.timezone)));
+ const selected = $("admin-calendar-resource").value;
+ $("admin-calendar-resource").replaceChildren(...resources.resources.map(r=>new Option(r.name,r.id)));
+ if(resources.resources.some(r=>r.id===selected))$("admin-calendar-resource").value=selected;
+ if(!$("admin-calendar-date").value){const d=new Date();$("admin-calendar-date").value=new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10);}
+ if(resources.resources.length) await loadCalendar();
+
   if (me.role === "admin") {
     const reviews = await (await api("bookings/review")).json();
 
@@ -62,3 +68,23 @@ $("resource-form").onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.d
 $("role-form").onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{let subject=$("role-subject").value.trim();if(!subject.includes(":"))subject="supabase:"+subject;await companyJson("access/members",{subject,role:$("role-value").value},"PUT");await loadAdmin();$("admin-notice").textContent="Team access updated.";}catch(e){$("admin-notice").textContent=e.message;}finally{b.disabled=false;}};
 $("refresh-muse-source").onclick=async e=>{const b=e.target;b.disabled=true;try{await companyJson("integrations/muse/schedules/refresh",{confirmed:true});await loadAdmin();$("admin-notice").textContent="Schedule refresh complete.";}catch(e){$("admin-notice").textContent=e.message;}finally{b.disabled=false;}};
 refresh();
+
+async function loadCalendar(){
+ const resource=$("admin-calendar-resource").value;if(!resource){$("calendar-view-notice").textContent="Save a calendar to see its events.";return;}
+ const start=new Date($("admin-calendar-date").value+"T00:00:00"),end=new Date(start);end.setDate(end.getDate()+7);
+ $("calendar-view-notice").textContent="Loading Google Calendar...";
+ try{const result=await companyJson(`calendar/resources/${resource}/events`,{starts_at:start.toISOString(),ends_at:end.toISOString()});
+   const days=[];
+   for(let i=0;i<7;i++){const date=new Date(start);date.setDate(date.getDate()+i);const d=card(date.toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric"}),"");d.classList.add("calendar-day");days.push({date,node:d});}
+   const parse=value=>value?.length===10?new Date(value+"T00:00:00"):new Date(value);
+   for(const event of result.events){const from=parse(event.starts_at),to=parse(event.ends_at);for(const day of days){const next=new Date(day.date);next.setDate(next.getDate()+1);if(from<next&&to>day.date){const e=card(event.title,event.starts_at.length===10?"All day":from.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})+" - "+to.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}));e.classList.add("calendar-event");day.node.append(e);}}}
+   $("calendar-week").replaceChildren(...days.map(d=>d.node));$("calendar-view-notice").textContent=`Google Calendar events shown in your browser timezone (${Intl.DateTimeFormat().resolvedOptions().timeZone}). Calendar timezone: ${result.timezone}.`;
+ }catch(e){$("calendar-view-notice").textContent=e.message;}
+}
+$("load-calendar").onclick=loadCalendar;
+if(new URLSearchParams(location.search).get("embedded")==="1") {
+ document.body.classList.add("embedded-admin");
+ const section=new URLSearchParams(location.search).get("section");
+ if(["requests","calendar","team","services"].includes(section)) document.querySelectorAll("main section").forEach(s=>s.hidden=s.id!==section);
+ document.querySelector("#admin-gate a").target="_top";
+}
