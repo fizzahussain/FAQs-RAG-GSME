@@ -34,6 +34,8 @@ services:
         value: /var/data/gsme
       - key: GSME_PRIVATE_BACKEND_ONLY
         value: "yes"
+      - key: GSME_PRIVATE_GATEWAY_SECRET
+        fromGroup: gsme-private-gateway-transport
       - key: GSME_MUSE_INTERNAL_HOST
         fromService:
           type: pserv

@@ -163,7 +163,6 @@ def create_admin_gateway_app(hostport=None, origin=None, backend_origin=None, se
         if not target_path.startswith("/operator/"):
             headers.pop("authorization",None)  # Basic operator auth is never a company identity.
         else:
-            import base64
             headers["authorization"]="Basic "+base64.b64encode(("operator:"+operator_token).encode()).decode("ascii")
         if request.headers.get("origin"):
             headers["origin"]=backend_origin

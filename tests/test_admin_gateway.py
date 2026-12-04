@@ -69,3 +69,14 @@ class AdminGatewayTests(TestCase):
     def test_public_backend_or_missing_secrets_rejected(self):
         with self.assertRaises(ValueError):
             create_admin_gateway_app("public.example.test:10000",ORIGIN,CORE,SECRET,TOKEN)
+
+    def test_basic_auth_proxy_does_not_shadow_base64_module(self):
+        seen=[]
+        def handler(request):
+            seen.append(request)
+            return httpx.Response(200, content=b"ok")
+        with TestClient(self.app(handler),base_url=ORIGIN) as client:
+            response=client.get("/operator/api/library",auth=("operator",TOKEN))
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(seen[0].headers["authorization"], "Basic " + __import__("base64").b64encode(
+            ("operator:"+TOKEN).encode()).decode())
