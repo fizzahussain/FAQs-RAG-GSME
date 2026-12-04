@@ -78,6 +78,43 @@ class MagicLinkSessionTests(TestCase):
         self.assertEqual(self.request_link().status_code, 200)
         return self.client.get("/api/auth/callback?code=single-use-code")
 
+    def test_session_status_survives_application_recreation(self):
+        self.assertFalse(self.client.get("/api/auth/session").json()["signed_in"])
+        self.login()
+        token = self.client.cookies.get("__Host-gsme_company")
+        app = create_hosted_app(Settings("unused","unused",Path("data")),
+            hosted=HostedSettings(origin=ORIGIN,guest_uploads=False), store=self.store,
+            supabase_auth=self.auth, auto_worker=False)
+        with TestClient(app,base_url=ORIGIN) as reloaded:
+            reloaded.cookies.set("__Host-gsme_company",token)
+            status = reloaded.get("/api/auth/session")
+            self.assertTrue(status.json()["signed_in"])
+            self.assertEqual(status.json()["session_lifetime_seconds"],604800)
+            self.assertEqual(status.json()["role"],"member")
+        self.assertEqual(self.auth.exchange.call_count,1)
+
+    def test_password_login_creates_same_secure_session_and_rechecks_membership(self):
+        self.auth.sign_in_password.return_value = Principal(self.subject)
+        body={"email":"invited@example.test","password":"synthetic-password"}
+        self.assertEqual(self.client.post("/api/auth/password/signin",json=body).status_code,403)
+        response = self.client.post("/api/auth/password/signin",json=body,headers=HEADERS)
+        self.assertEqual(response.status_code,200)
+        self.assertIn("HttpOnly",response.headers["set-cookie"])
+        self.assertIn("Secure",response.headers["set-cookie"])
+        self.assertTrue(self.client.get("/api/auth/session").json()["signed_in"])
+        self.store.roles[self.subject]="disabled"
+        self.assertEqual(self.client.post("/api/auth/password/signin",json=body,headers=HEADERS).status_code,403)
+
+    def test_password_setup_requires_session_recent_verification_and_origin(self):
+        body={"password":"synthetic-new-password"}
+        self.assertEqual(self.client.post("/api/auth/password/setup",json=body,headers=HEADERS).status_code,401)
+        self.login()
+        self.assertEqual(self.client.post("/api/auth/password/setup",json=body).status_code,403)
+        self.auth.set_password.side_effect=InvalidIdentity("expired proof")
+        self.assertEqual(self.client.post("/api/auth/password/setup",json=body,headers=HEADERS).status_code,409)
+        self.auth.set_password.side_effect=None
+        self.assertEqual(self.client.post("/api/auth/password/setup",json=body,headers=HEADERS).status_code,200)
+
     def test_browser_bound_pkce_creates_hashed_persistent_session_and_logout_revokes(self):
         self.assertEqual(self.request_link().status_code, 200)
         verifier = self.client.cookies.get("__Host-gsme_pkce")
@@ -197,6 +234,20 @@ class SupabaseTransportTests(TestCase):
             self.assertEqual(self.auth.exchange("code", "verifier"), Principal("supabase:"+uid))
             self.assertEqual(request.call_args.args, ("GET", "user"))
             self.assertEqual(request.call_args.kwargs["token"], "verified-token")
+
+    def test_password_setup_proof_is_bound_to_session_and_consumed_once(self):
+        uid=str(uuid4());principal=Principal("supabase:"+uid)
+        with patch.object(self.auth,"_request",side_effect=[{"access_token":"test-token"},
+                {"id":uid,"email_confirmed_at":"now"}]):
+            self.auth.exchange("code","verifier")
+        self.auth.bind_password_setup(principal,"opaque-session")
+        with self.assertRaises(InvalidIdentity):
+            self.auth.set_password(principal,"synthetic-new-password","different-session")
+        with patch.object(self.auth,"principal",return_value=principal), patch.object(self.auth,"_request") as request:
+            self.auth.set_password(principal,"synthetic-new-password","opaque-session")
+            self.assertEqual(request.call_args.args,("PUT","user"))
+            with self.assertRaises(InvalidIdentity):
+                self.auth.set_password(principal,"synthetic-new-password","opaque-session")
 
     def test_unknown_email_response_does_not_enumerate_users(self):
         with patch.object(self.auth, "_request", side_effect=InvalidIdentity("unknown user")):

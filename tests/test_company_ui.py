@@ -52,6 +52,13 @@ class CompanyBrowserTests(TestCase):
                 data = {"documents":[], "has_more":False, "signed_in":signed_in, "browser_workspace":True}
             elif path == "/api/chats":
                 data = {"chats":[], "history_enabled":True}
+            elif path == "/api/auth/session":
+                data = {"signed_in":signed_in,"role":role if signed_in else None}
+            elif path == "/api/auth/password/signin":
+                signed_in = True
+                data = {"signed_in":True,"role":role}
+            elif path == "/api/auth/password/setup":
+                data = {"message":"Password saved. You can now sign in with your email and password."}
             elif path == "/api/auth/link":
                 data = {"message":"Synthetic sign-in link sent"}
             elif path == "/api/auth/logout":
@@ -198,6 +205,20 @@ class CompanyBrowserTests(TestCase):
                 expect(page.locator("#company-signin-notice")).to_contain_text("invalid, expired, already used")
                 self.assertEqual(page.evaluate("location.hash"), "")
                 self.assertNotIn("PRIVATE", page.locator("#company-signin-notice").inner_text())
+                page.locator("#password-signin-options summary").click()
+                page.locator("#password-email").fill("synthetic@example.test")
+                page.locator("#signin-password").fill("synthetic-password")
+                page.locator("#password-signin-form button").click()
+                expect(page.locator("#account-status")).to_contain_text("Signed in to company")
+                page.reload()
+                expect(page.locator("#account-status")).to_contain_text("Signed in to company")
+                page.locator("#account-settings").click()
+                page.locator("#account-dialog summary").click()
+                page.locator("#setup-password").fill("synthetic-new-password")
+                page.locator("#repeat-password").fill("synthetic-new-password")
+                page.locator("#password-setup-form button").click()
+                expect(page.locator("#account-notice")).to_contain_text("Password saved")
+                expect(page.locator("#setup-password")).to_have_value("")
                 self.assertFalse(errors, errors)
             finally:
                 browser.close()

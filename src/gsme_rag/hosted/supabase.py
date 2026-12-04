@@ -1,6 +1,9 @@
 """Supabase Auth adapter. The Auth server verifies tokens; metadata cannot grant roles."""
 
 import os
+import time
+from hashlib import sha256
+from threading import Lock
 from urllib.parse import urlencode, urlsplit
 from uuid import UUID
 
@@ -20,6 +23,7 @@ class SignInRateLimited(IdentityUnavailable):
 
 class SupabaseAuth:
     def __init__(self):
+        self._recent_tokens, self._token_lock = {}, Lock()
         self.url = os.getenv("GSME_SUPABASE_URL", "").rstrip("/")
         self.key = os.getenv("GSME_SUPABASE_PUBLISHABLE_KEY", "")
         parsed = urlsplit(self.url)
@@ -97,4 +101,38 @@ class SupabaseAuth:
         if not token:
             raise InvalidIdentity("Sign-in link expired or invalid")
         # Never trust the user object or metadata returned by the browser.
-        return self.principal(token)
+        principal = self.principal(token)
+        with self._token_lock:
+            now = time.monotonic()
+            self._recent_tokens = {k:v for k,v in self._recent_tokens.items() if v[0] > now}
+            if len(self._recent_tokens) >= 128:
+                self._recent_tokens.pop(next(iter(self._recent_tokens)))
+            self._recent_tokens[principal.subject] = (now + 300, token)
+        return principal
+
+
+    def sign_in_password(self, email, password):
+        result = self._request("POST", "token?grant_type=password", body={"email":email,"password":password})
+        return self.principal(result.get("access_token"))
+
+    def bind_password_setup(self, principal, session_token):
+        with self._token_lock:
+            item = self._recent_tokens.get(principal.subject)
+            if item:
+                self._recent_tokens[principal.subject] = (*item[:2], sha256(session_token.encode()).hexdigest())
+
+    def set_password(self, principal, password, session_token):
+        # A seven-day application cookie alone cannot set a password. Require
+        # fresh Supabase verification; keep its token only in memory for 5 min.
+        with self._token_lock:
+            item = self._recent_tokens.get(principal.subject)
+            if item and len(item) == 3 and item[2] == sha256((session_token or "").encode()).hexdigest():
+                self._recent_tokens.pop(principal.subject, None)
+            else:
+                item = None
+        if not item or item[0] <= time.monotonic():
+            raise InvalidIdentity("Use a new magic link before setting a password")
+        token = item[1]
+        if self.principal(token) != principal:
+            raise InvalidIdentity("Recent identity does not match")
+        self._request("PUT", "user", token=token, body={"password":password})

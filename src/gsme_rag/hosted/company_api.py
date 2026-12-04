@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from gsme_rag.observability import emit
 from gsme_rag.schedules.sync import MuseScheduleSync, sync_mode
@@ -39,6 +39,15 @@ from .supabase import SignInRateLimited
 class CodeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     email: str = Field(min_length=3, max_length=254, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+
+
+class PasswordSignIn(CodeRequest):
+    password: SecretStr = Field(min_length=1, max_length=256)
+
+
+class PasswordSetup(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    password: SecretStr = Field(min_length=12, max_length=256)
 
 
 class RoleAssignment(BaseModel):
@@ -147,6 +156,7 @@ def company_router(store, tenant, identity, provider, auth, rate, origin, guest_
             principal = auth.exchange(code, verifier)
             roles.require(principal, "viewer", "member", "admin")
             token = create_company_session(store, tenant, principal)
+            auth.bind_password_setup(principal, token)
             delete_company_session(store, tenant, request.cookies.get(cookie))
             response = RedirectResponse("/#auth_success=1", status_code=303)
             response.set_cookie(cookie, token, max_age=SESSION_SECONDS, secure=secure,
@@ -165,6 +175,52 @@ def company_router(store, tenant, identity, provider, auth, rate, origin, guest_
         finally:
             response.delete_cookie(pkce_cookie, path="/", secure=secure, httponly=True, samesite="lax")
         return response
+
+    @router.get("/auth/session", tags=["Company sign-in"])
+    def session_status(request: Request):
+        try:
+            principal = identity(request)
+        except HTTPException as error:
+            if error.status_code != 401:
+                raise
+            response = JSONResponse({"signed_in":False,"expired":bool(request.cookies.get(cookie))})
+            response.delete_cookie(cookie, path="/", secure=secure, httponly=True, samesite="lax")
+            return response
+        signed_in = principal.company_signed_in
+        return {"signed_in":signed_in,"role":roles.role(principal) if signed_in else None,
+                "session_lifetime_seconds":SESSION_SECONDS}
+
+    @router.post("/auth/password/signin", tags=["Company sign-in"])
+    def password_signin(body: PasswordSignIn, request: Request):
+        browser_write(request)
+        rate("password-signin:" + (request.client.host if request.client else "unknown"), 5)
+        rate("password-email:" + sha256(body.email.strip().casefold().encode()).hexdigest(), 5)
+        try:
+            principal = auth.sign_in_password(body.email.strip(), body.password.get_secret_value())
+        except SignInRateLimited as error:
+            raise HTTPException(429,"Sign-in limit reached. Try again later.",headers={"Retry-After":str(error.retry_after)}) from None
+        except InvalidIdentity:
+            raise HTTPException(401,"Email or password could not be verified. You can also use a sign-in link.") from None
+        except IdentityUnavailable:
+            raise HTTPException(503,"Company sign-in is temporarily unavailable") from None
+        roles.require(principal, "viewer", "member", "admin")
+        token = create_company_session(store, tenant, principal)
+        delete_company_session(store, tenant, request.cookies.get(cookie))
+        response = JSONResponse({"signed_in":True,"role":roles.role(principal)})
+        response.set_cookie(cookie,token,max_age=SESSION_SECONDS,secure=secure,httponly=True,samesite="lax",path="/")
+        return response
+
+    @router.post("/auth/password/setup", tags=["Company sign-in"])
+    def password_setup(body: PasswordSetup, request: Request, principal=Depends(reader)):
+        browser_write(request)
+        rate("password-setup:"+principal.subject,5)
+        try:
+            auth.set_password(principal,body.password.get_secret_value(),request.cookies.get(cookie,""))
+        except InvalidIdentity:
+            raise HTTPException(409,"Use a new sign-in link, then set your password within five minutes.") from None
+        except IdentityUnavailable:
+            raise HTTPException(503,"Password setup is unavailable. Check Supabase password requirements or try a new sign-in link.") from None
+        return {"message":"Password saved. You can now sign in with your email and password."}
 
     @router.post("/auth/logout", tags=["Company sign-in"])
     def logout(request: Request):

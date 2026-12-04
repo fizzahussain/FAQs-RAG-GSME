@@ -212,8 +212,15 @@ async function api(path, options = {}) {
   if (!["GET", "HEAD"].includes(options.method || "GET")) headers.set("X-GSME-Session", "1");
   const response = await fetch("/api/" + path, {...options, headers, credentials: "same-origin"});
   if (!response.ok) {
-    if (response.status === 401 && (credential || companySignedIn) && credential === requestCredential) {
-      credential = ""; companySignedIn = false; sessionEpoch++; clearPrivateState();
+    if (response.status === 401 && (credential || companySignedIn) && credential === requestCredential && !path.startsWith("auth/password")) {
+      // A rejected operation is not proof that the company session expired.
+      let expired = Boolean(credential);
+      if (!credential) {
+        try { const check = await fetch("/api/auth/session", {credentials:"same-origin"});
+          if (check.ok) expired = !(await check.json()).signed_in;
+        } catch {}
+      }
+      if (expired) { credential = ""; companySignedIn = false; sessionEpoch++; clearPrivateState(); renderAccount(); }
     }
     let body; try { body = await response.json(); } catch {}
     const reference = response.headers.get("X-GSME-Request-ID");
@@ -338,6 +345,7 @@ function clearPrivateState() {
   meetingDraftKey = null; meetingDraftSignature = "";
   $("my-bookings").replaceChildren();
   $("meeting-resource").replaceChildren(); $("meeting-form").reset();
+  $("account-dialog").close(); $("password-setup-form").reset(); $("password-signin-form").reset();
   $("company-signin-form").reset(); $("company-signin-notice").textContent = "";
   $("meeting-summary").textContent = ""; $("meetings-notice").textContent = "";
   $("meeting-proposal").hidden = true; $("admin-portal-link").hidden = true;
@@ -384,6 +392,7 @@ async function library() {
   const epoch = sessionEpoch, result = await (await api("documents")).json();
   if (epoch !== sessionEpoch) return;
   companySignedIn = Boolean(result.signed_in);
+  renderAccount();
   $("signout").hidden = !companySignedIn; $("admin-nav").hidden = !companySignedIn;
   $("signin").hidden = companySignedIn || !config.private_uploads_enabled;
   const selected = $("scope").value;
@@ -608,7 +617,10 @@ async function runScheduleSearch(question, epoch) {
     "Schedule lookup complete. You can refine it with ‘Only 180nm’ or ‘What about Shared?’";
 }
 
-$("refresh").onclick = () => library().catch(showError);
+$("refresh").onclick = async () => {
+  try { if (config.auth_provider === "supabase") await restoreCompanySession(); await library(); }
+  catch (e) { showError(e); }
+};
 $("attach").onclick = () => $("file").click();
 $("sidebar-upload").onclick = () => $("file").click();
 $("file").onchange = () => { if ($("file").files.length) $("upload").requestSubmit(); };
@@ -753,7 +765,7 @@ $("upload").onsubmit = async event => {
 $("signout").onclick = async () => {
   try { if (config.auth_provider === "supabase") await api("auth/logout", {method: "POST"}); }
   catch (error) { showError(error); return; }
-  credential = ""; companySignedIn = false; sessionEpoch++; clearPrivateState();
+  credential = ""; companySignedIn = false; sessionEpoch++; clearPrivateState(); renderAccount();
   $("notice").textContent = "Signed out. Private conversation and document lists were cleared.";
   Promise.all([library(), loadChats()]).catch(showError);
 };
@@ -921,6 +933,7 @@ $("company-signin-form").onsubmit = async event => {
 (async () => {
   try {
     config = await (await api("config")).json();
+    if (config.auth_provider === "supabase") await restoreCompanySession();
     if (config.guest_uploads_enabled) {
       await api("session", {method: "POST"});
       $("workspace-note").textContent = "No sign-in needed. Your uploads are private to this browser workspace. Access expires after seven days or when cookies are cleared; files are not automatically deleted. Follow-ups can use recent questions in the same chat.";
@@ -953,3 +966,37 @@ $("meeting-start").addEventListener("change", () => {
     $("meeting-end").value = new Date(next.getTime()-next.getTimezoneOffset()*60000).toISOString().slice(0,16);
   }
 });
+
+function renderAccount(role) {
+  $("account-status").textContent = companySignedIn ? `Signed in to company${role ? " - " + role : ""}` : "Guest browsing - company sign-in optional for meeting requests";
+  $("account-status").classList.toggle("signed-in", companySignedIn);
+  $("header-account-status").textContent = companySignedIn ? "Company account - signed in" : "Guest browsing";
+  $("header-account-status").classList.toggle("signed-in", companySignedIn);
+  $("account-settings").hidden = !companySignedIn || config.auth_provider !== "supabase";
+  $("account-summary").textContent = companySignedIn ? "You are signed in to your company workspace." : "You are browsing as a guest.";
+}
+async function restoreCompanySession() {
+  const epoch = sessionEpoch, wasSignedIn = companySignedIn;
+  const r = await (await api("auth/session")).json();
+  if (epoch !== sessionEpoch) return;
+  companySignedIn = Boolean(r.signed_in);
+  if (wasSignedIn && !companySignedIn) { sessionEpoch++; clearPrivateState(); }
+  renderAccount(r.role);
+  if (r.expired) $("account-status").textContent = "Company session expired - sign in to continue";
+}
+$("account-settings").onclick = () => { $("account-notice").textContent = ""; $("account-dialog").showModal(); };
+$("close-account").onclick = () => $("account-dialog").close();
+$("password-signin-form").onsubmit = async e => {
+  e.preventDefault();const button=e.submitter;button.disabled=true;
+  try { await companyJson("auth/password/signin", {email:$("password-email").value.trim(),password:$("signin-password").value});
+    $("signin-password").value=""; sessionEpoch++; clearPrivateState();
+    await Promise.all([library(),loadChats()]); await restoreCompanySession(); $("company-signin").close();
+    $("notice").textContent="Signed in. Your company session is remembered for seven days.";
+  } catch(e){$("company-signin-notice").textContent=e.message;} finally {$("signin-password").value="";button.disabled=false;}
+};
+$("password-setup-form").onsubmit = async e => {
+  e.preventDefault(); if($("setup-password").value!==$("repeat-password").value){$("account-notice").textContent="The passwords do not match.";return;}
+  const button=e.submitter;button.disabled=true;
+  try { const r=await companyJson("auth/password/setup",{password:$("setup-password").value});$("account-notice").textContent=r.message;
+  }catch(e){$("account-notice").textContent=e.message;}finally{$("password-setup-form").reset();button.disabled=false;}
+};

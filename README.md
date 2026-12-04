@@ -653,3 +653,33 @@ does not grant global document-operator privileges. The company portal links to 
 Do not deploy the local console as an unprotected public service or move to the
 optional separated Blueprint. The current services remain web app + hourly collector,
 existing PostgreSQL + external Qdrant + web-service disk mounted at `/var/data`.
+
+### Remembered company sign-in and passwords
+
+The sidebar account badge distinguishes guest browsing from company sign-in.
+Company sessions are opaque HttpOnly Secure cookies backed by PostgreSQL and
+last seven days, including page refreshes and application restarts. `/api/auth/session`
+checks the current session explicitly. A failed operation alone no longer resets
+company identity: the browser verifies the company session before clearing its UI.
+Use the same HTTPS hostname/browser and allow first-party cookies. Google browser
+credentials remain separate from this Supabase session flow.
+
+Supabase users may now sign in through Company sign-in > Sign in with a password.
+To set a password, first use a fresh magic link, then open Account & password >
+Set a password within five minutes. Supabase owns password verification/storage;
+the application neither stores nor logs passwords. A verified Supabase access
+token is kept in a bounded server-memory cache, usable for five minutes and bound to the
+new opaque application session, for a single password setup attempt. Restarting
+the server invalidates this temporary setup proof but preserves the seven-day
+application session. Setup enforces company membership and same-origin writes.
+If the proof expired or the server restarted, use another magic link. Forgotten
+passwords can be replaced through this same verified-link flow; public sign-up
+remains disabled. Password sign-in does not send a magic-link email per login.
+Supabase may apply project-specific password policy or recent-login requirements.
+
+Gemini recovery status now names Gemini, not Ollama. Safe diagnostics distinguish
+HTTP quota/credentials/model/configuration errors, timeouts and incomplete output
+without logging provider bodies or document text. Reranking uses low thinking on
+Gemini 3/4 and an 8192-token output budget; it still rejects incomplete or invalid
+rankings. The request ID and `rerank.gemini.failed` reason identify the actual
+provider failure; a generic `retrieval.rerank.failed` event alone cannot establish it.

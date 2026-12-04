@@ -30,6 +30,7 @@ import psycopg
 
 from gsme_rag.generation.answers import AnswerCache, AnswerCancelled, generate_answer, require_answer_permission
 from gsme_rag.generation.answers import local_fallback_enabled
+from gsme_rag.retrieval.gemini_fallback import GEMINI_SEARCH_ERRORS
 from gsme_rag.observability import emit, REQUEST_ID, configure_console_logging
 from gsme_rag.retrieval import RetrievalOptions, retrieve
 from gsme_rag.retrieval.schedules import ScheduleQuery, search_schedules, ScheduleSnapshotChanged
@@ -360,6 +361,8 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
     @app.exception_handler(ProviderOperationError)
     async def provider_unavailable(request, error):
         emit("hosted.provider.unavailable", level=40, error_type=type(error).__name__, failure_reason=error.error_code)
+        if error.error_code in GEMINI_SEARCH_ERRORS:
+            return JSONResponse({"detail": GEMINI_SEARCH_ERRORS[error.error_code], "code": error.error_code}, status_code=503)
         if error.error_code in LOCAL_SEARCH_ERRORS:
             return JSONResponse({"detail": local_search_error(error.error_code), "code": error.error_code}, status_code=503)
         if error.error_code == "quota_exhausted":
@@ -671,6 +674,8 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
             if isinstance(error, ScheduleSourceUnavailable):
                 return {"detail":str(error),"code":"schedule_source_unavailable","retry_after_seconds":60}
             if isinstance(error, ProviderOperationError):
+                if error.error_code in GEMINI_SEARCH_ERRORS:
+                    return {"detail":GEMINI_SEARCH_ERRORS[error.error_code],"code":error.error_code}
                 if error.error_code in LOCAL_SEARCH_ERRORS:
                     return {"detail":local_search_error(error.error_code), "code":error.error_code}
                 if error.error_code == "quota_exhausted":
