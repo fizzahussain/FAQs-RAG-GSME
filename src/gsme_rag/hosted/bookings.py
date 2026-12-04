@@ -38,6 +38,9 @@ class BookingProposal(TimeWindow):
     resource_id: UUID
     title: str = Field(min_length=1, max_length=160, pattern=r"\S")
     idempotency_key: UUID
+    requester_name: str | None = Field(default=None, min_length=1, max_length=120, pattern=r"\S")
+    requester_email: str | None = Field(default=None, min_length=3, max_length=254,
+                                        pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
 
 class ResourceInput(BaseModel):
@@ -118,8 +121,13 @@ class BookingService:
                 "message": "Availability is checked again when staff approve your request."}
 
     def propose(self, principal, body):
+        if not principal.subject:
+            raise HTTPException(401, "Start a booking session first")
+        if not principal.company_signed_in and (not principal.subject.startswith("guest:")
+                or not body.requester_name or not body.requester_email):
+            raise HTTPException(422, "Guest requests require your name and contact email")
         self._future(body)
-        digest = sha256(json.dumps(body.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()
+        digest = sha256(json.dumps(body.model_dump(mode="json", exclude_none=True), sort_keys=True).encode()).hexdigest()
         with self.store.connect() as db:
             self._resource(db, body.resource_id)
             row = db.execute("SELECT * FROM calendar_bookings WHERE tenant_id=%s AND owner_subject=%s AND idempotency_key=%s",
@@ -130,12 +138,12 @@ class BookingService:
                 return public_booking(row)
             booking_id = uuid4()
             row = db.execute("""INSERT INTO calendar_bookings(id,tenant_id,owner_subject,resource_id,title,starts_at,ends_at,
-                state,expires_at,idempotency_key,request_sha256,event_id)
-                VALUES(%s,%s,%s,%s,%s,%s,%s,'proposed',%s,%s,%s,%s)
+                state,expires_at,idempotency_key,request_sha256,event_id,requester_name,requester_email)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,'proposed',%s,%s,%s,%s,%s,%s)
                 ON CONFLICT(tenant_id,owner_subject,idempotency_key) DO NOTHING RETURNING *""",
                 (booking_id, self.tenant, principal.subject, body.resource_id, body.title,
                  body.starts_at, body.ends_at, self.clock()+timedelta(minutes=10), body.idempotency_key,
-                 digest, "b" + booking_id.hex)).fetchone()
+                 digest, "b" + booking_id.hex, body.requester_name, body.requester_email)).fetchone()
             if not row:
                 raise HTTPException(409, "Request already submitted; retry with the same request key")
             self._audit(db, principal, "booking.proposed", booking_id)

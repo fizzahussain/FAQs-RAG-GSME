@@ -27,7 +27,9 @@ from .identity import IdentityUnavailable, InvalidIdentity
 from .roles import CompanyRoles
 from .sessions import (
     SESSION_SECONDS,
+    browser_principal,
     company_cookie,
+    create_browser_session,
     create_company_session,
     delete_company_session,
 )
@@ -50,17 +52,12 @@ class Confirmation(BaseModel):
     confirmed: Literal[True]
 
 
-def company_router(store, tenant, identity, provider, auth, rate, origin):
+def company_router(store, tenant, identity, provider, auth, rate, origin, guest_bookings=True):
     router = APIRouter(prefix="/api")
     roles, bookings = CompanyRoles(store, tenant), BookingService(store, tenant, provider)
 
     def reader(principal=Depends(identity)):
         roles.require(principal, "viewer", "member", "admin")
-        return principal
-
-    def member(principal=Depends(identity)):
-        roles.require(principal, "member", "admin")
-        rate("booking:" + principal.subject, 20)
         return principal
 
     def admin(principal=Depends(identity)):
@@ -70,10 +67,49 @@ def company_router(store, tenant, identity, provider, auth, rate, origin):
     secure = origin.startswith("https:")
     cookie = company_cookie(origin)
     pkce_cookie = "__Host-gsme_pkce" if secure else "gsme_pkce"
+    booking_cookie = "__Host-gsme_booking" if secure else "gsme_booking"
 
     def browser_write(request):
         if request.headers.get("origin") != origin or request.headers.get("x-gsme-session") != "1":
             raise HTTPException(403, "Same-origin browser sign-in required")
+
+    def booking_reader(request: Request):
+        if request.headers.get("authorization") or request.cookies.get(cookie):
+            principal = identity(request)
+            roles.require(principal, "viewer", "member", "admin")
+            return principal
+        if not guest_bookings:
+            raise HTTPException(401, "Company sign-in required")
+        principal = browser_principal(store, tenant, request.cookies.get(booking_cookie))
+        if principal is None:
+            raise HTTPException(401, "Open Meetings to start a private booking session")
+        if request.method not in {"GET", "HEAD"}:
+            browser_write(request)
+        return principal
+
+    def booking_member(request: Request, principal=Depends(booking_reader)):
+        if principal.company_signed_in:
+            roles.require(principal, "member", "admin")
+        else:
+            ip = request.client.host if request.client else "unknown"
+            rate("guest-booking:" + ip, 5)
+            rate("guest-booking-day:" + ip, 30, seconds=86400)
+        rate("booking:" + principal.subject, 20)
+        return principal
+
+    @router.post("/bookings/session", tags=["Booking requests"])
+    def booking_session(request: Request):
+        browser_write(request)
+        if not guest_bookings:
+            raise HTTPException(403, "Guest meeting requests are disabled")
+        rate("booking-session:" + (request.client.host if request.client else "unknown"), 5)
+        token = request.cookies.get(booking_cookie)
+        response = JSONResponse({"status":"ready", "message":"Guest contact details are unverified. Staff approval is required. Keep this browser's cookies to view your requests."})
+        if browser_principal(store, tenant, token) is None:
+            token = create_browser_session(store, tenant)
+            response.set_cookie(booking_cookie, token, max_age=SESSION_SECONDS, httponly=True,
+                                secure=secure, samesite="strict", path="/")
+        return response
 
     def identity_call(call):
         try:
@@ -169,7 +205,7 @@ def company_router(store, tenant, identity, provider, auth, rate, origin):
 
     # Read side never returns event titles, attendees or other users' bookings.
     @router.get("/calendar/resources", tags=["Calendar lookup"])
-    def resources(principal=Depends(reader)):
+    def resources(principal=Depends(booking_reader)):
         with store.connect() as db:
             return {"enabled": provider.enabled, "resources": db.execute(
                 "SELECT id,name,timezone FROM booking_resources WHERE tenant_id=%s AND active ORDER BY name LIMIT 100",
@@ -186,12 +222,12 @@ def company_router(store, tenant, identity, provider, auth, rate, origin):
             return row
 
     @router.post("/calendar/resources/{resource_id}/availability", tags=["Calendar lookup"])
-    def availability(resource_id: UUID, body: TimeWindow, principal=Depends(reader)):
+    def availability(resource_id: UUID, body: TimeWindow, principal=Depends(booking_reader)):
         rate("calendar-read:" + principal.subject, 30)
         return bookings.availability(resource_id, body)
 
     @router.get("/bookings", tags=["Booking commands"])
-    def own_bookings(principal=Depends(reader)):
+    def own_bookings(principal=Depends(booking_reader)):
         with store.connect() as db:
             rows = db.execute("SELECT * FROM calendar_bookings WHERE tenant_id=%s AND owner_subject=%s ORDER BY created_at DESC LIMIT 100",
                               (tenant, principal.subject)).fetchall()
@@ -203,7 +239,9 @@ def company_router(store, tenant, identity, provider, auth, rate, origin):
             rows = db.execute("""SELECT * FROM calendar_bookings WHERE tenant_id=%s
                 AND state IN ('pending_approval','creating') AND owner_subject<>%s
                 ORDER BY created_at LIMIT 100""", (tenant, principal.subject)).fetchall()
-        return {"bookings": [public_booking(row) for row in rows]}
+        return {"bookings": [{**public_booking(row), "requester_name":row.get("requester_name"),
+                              "requester_email":row.get("requester_email"),
+                              "guest_contact":row["owner_subject"].startswith("guest:")} for row in rows]}
 
     @router.post("/bookings/{booking_id}/approve", tags=["Booking approval"])
     def approve(booking_id: UUID, body: Confirmation, principal=Depends(admin)):
@@ -216,15 +254,15 @@ def company_router(store, tenant, identity, provider, auth, rate, origin):
         return bookings.deny(principal, booking_id)
 
     @router.post("/bookings/proposals", tags=["Booking commands"], status_code=201)
-    def propose(body: BookingProposal, principal=Depends(member)):
+    def propose(body: BookingProposal, principal=Depends(booking_member)):
         return bookings.propose(principal, body)
 
     @router.post("/bookings/{booking_id}/confirm", tags=["Booking commands"])
-    def confirm(booking_id: UUID, body: Confirmation, principal=Depends(member)):
+    def confirm(booking_id: UUID, body: Confirmation, principal=Depends(booking_member)):
         return bookings.confirm(principal, booking_id)
 
     @router.post("/bookings/{booking_id}/cancel", tags=["Booking commands"])
-    def cancel(booking_id: UUID, body: Confirmation, principal=Depends(member)):
+    def cancel(booking_id: UUID, body: Confirmation, principal=Depends(booking_member)):
         return bookings.cancel(principal, booking_id)
 
     return router

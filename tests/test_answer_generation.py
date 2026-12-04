@@ -37,6 +37,24 @@ def provider(name, value=None, error=None):
 
 
 class AnswerTests(TestCase):
+    def test_render_disables_ollama_for_search_and_answer_fallback_by_default(self):
+        from gsme_rag.generation.answers import local_fallback_enabled
+        from gsme_rag.hosted.app import local_search_error
+        with patch.dict(os.environ,{"RENDER":"true"},clear=True):
+            self.assertFalse(local_fallback_enabled())
+            settings = AnswerSettings.from_env()
+            self.assertFalse(settings.local_fallback)
+            self.assertNotIn("ollama serve",local_search_error("local_ollama_offline"))
+            primary = provider("cohere",error=AnswerProviderUnavailable("provider outage"))
+            fallback = provider("ollama")
+            result = generate_answer("Who?",report(),lambda _:True,settings=settings,primary=primary,fallback=fallback)
+            self.assertEqual(result["status"],"provider_unavailable")
+            fallback.generate.assert_not_called()
+        with patch.dict(os.environ,{},clear=True):
+            self.assertTrue(local_fallback_enabled())
+        with patch.dict(os.environ,{"RENDER":"true","GSME_LOCAL_OUTAGE_FALLBACK":"yes"},clear=True):
+            self.assertTrue(local_fallback_enabled())
+
     def test_retrieval_outage_goes_directly_to_ollama_and_keeps_evidence_checks(self):
         context = report()
         context["fallback_used"] = True

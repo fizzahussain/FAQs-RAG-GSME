@@ -5,7 +5,10 @@ WORKDIR /app
 
 COPY pyproject.toml README.md ./
 COPY src ./src
-RUN pip install --no-cache-dir ".[websync]" \
-    && playwright install --with-deps chromium
+RUN python -m pip install --no-cache-dir ".[websync]"
+RUN python -m pip check
+RUN python -m playwright install --with-deps chromium
+# Fail the build with the specific import/browser error before scheduling a job.
+RUN python -c "import gsme_rag.schedules.collector; from playwright.sync_api import sync_playwright; p=sync_playwright().start(); b=p.chromium.launch(headless=True); b.close(); p.stop()"
 
 CMD ["python", "-m", "gsme_rag.schedules.collector"]

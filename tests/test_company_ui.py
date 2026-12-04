@@ -36,8 +36,11 @@ class CompanyBrowserTests(TestCase):
                                      body=(web / Path(path).name).read_text(encoding="utf-8"))
             if path == "/api/config":
                 data = dict(version="test", guest_uploads_enabled=True, uploads_enabled=True,
-                            private_uploads_enabled=True, auth_provider="supabase", calendar_enabled=True)
+                            private_uploads_enabled=True, auth_provider="supabase", calendar_enabled=True,
+                            guest_booking_requests_enabled=True)
             elif path == "/api/session":
+                data = {"status":"ready"}
+            elif path == "/api/bookings/session":
                 data = {"status":"ready"}
             elif path == "/api/documents":
                 data = {"documents":[], "has_more":False, "signed_in":signed_in, "browser_workspace":True}
@@ -136,6 +139,21 @@ class CompanyBrowserTests(TestCase):
                 page.locator("#signout").click()
                 expect(page.locator("#my-bookings")).to_be_empty()
                 expect(page.locator("#meeting-title")).to_have_value("")
+                page.locator("#open-meetings").click()
+                expect(page.locator("#guest-booking-contact")).to_be_visible()
+                page.locator("#booking-contact-name").fill("Guest visitor")
+                page.locator("#booking-contact-email").fill("visitor@example.test")
+                page.locator("#meeting-title").fill("Guest discussion")
+                page.locator("#meeting-start").fill(start.strftime("%Y-%m-%dT%H:%M"))
+                page.locator("#meeting-end").fill((start+timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M"))
+                page.locator("#meeting-form button[type=submit]").click()
+                expect(page.locator("#meeting-proposal")).to_be_visible()
+                page.locator("#confirm-meeting").click()
+                expect(page.locator("#messages")).to_contain_text("Request submitted for staff approval: Guest discussion")
+                self.assertEqual(proposal[booking_id]["requester_email"],"visitor@example.test")
+                self.assertEqual(proposal[booking_id]["state"],"pending_approval")
+                self.assertEqual(calendar_writes,[booking_id])
+                page.locator("#close-meetings").click()
                 page.goto("http://localhost/#error=access_denied&error_code=otp_expired&error_description=PRIVATE")
                 expect(page.locator("#company-signin-notice")).to_contain_text("invalid, expired, already used")
                 self.assertEqual(page.evaluate("location.hash"), "")

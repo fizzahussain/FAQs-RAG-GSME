@@ -94,7 +94,7 @@ class MemoryBookingStore:
                 and r["starts_at"] < end and r["ends_at"] > start and r["id"] != exclude), None)
         elif sql.startswith("INSERT INTO calendar_bookings"):
             keys = ("id", "tenant_id", "owner_subject", "resource_id", "title", "starts_at", "ends_at",
-                    "expires_at", "idempotency_key", "request_sha256", "event_id")
+                    "expires_at", "idempotency_key", "request_sha256", "event_id", "requester_name", "requester_email")
             result = dict(zip(keys, values), state="proposed")
             self.rows[result["id"]] = result
         elif sql.startswith("UPDATE calendar_bookings"):

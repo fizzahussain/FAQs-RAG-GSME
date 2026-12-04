@@ -29,6 +29,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 import psycopg
 
 from gsme_rag.generation.answers import AnswerCache, AnswerCancelled, generate_answer, require_answer_permission
+from gsme_rag.generation.answers import local_fallback_enabled
 from gsme_rag.observability import emit, REQUEST_ID, configure_console_logging
 from gsme_rag.retrieval import RetrievalOptions, retrieve
 from gsme_rag.retrieval.schedules import ScheduleQuery, search_schedules, ScheduleSnapshotChanged
@@ -77,6 +78,12 @@ LOCAL_SEARCH_ERRORS = {
 }
 
 
+def local_search_error(code):
+    if os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID"):
+        return "Hosted search is unavailable and no local recovery server is connected. The operator must check the hosted provider credentials, quota and rate limits."
+    return LOCAL_SEARCH_ERRORS[code]
+
+
 @dataclass(frozen=True)
 class HostedSettings:
     origin: str = "http://127.0.0.1:8020"
@@ -85,6 +92,7 @@ class HostedSettings:
     workspace_domains: tuple[str, ...] = ()
     public_faq_guests: bool = True
     guest_uploads: bool = True
+    guest_bookings: bool = True
     upload_global_day: int = 30
     chat_per_user_minute: int = 6
     chat_global_minute: int = 8
@@ -117,6 +125,7 @@ class HostedSettings:
             workspace_domains=tuple(d.strip().casefold() for d in os.getenv("GSME_GOOGLE_WORKSPACE_DOMAINS", "").split(",") if d.strip()),
             public_faq_guests=os.getenv("GSME_PUBLIC_FAQ_GUEST_ACCESS", "yes") == "yes",
             guest_uploads=os.getenv("GSME_GUEST_UPLOADS_ENABLED", "yes") == "yes",
+            guest_bookings=os.getenv("GSME_GUEST_BOOKING_REQUESTS_ENABLED", "yes") == "yes",
             upload_global_day=int(os.getenv("GSME_UPLOAD_GLOBAL_DAY", "30")),
             chat_per_user_minute=int(os.getenv("GSME_CHAT_PER_USER_MINUTE", "6")),
             chat_global_minute=int(os.getenv("GSME_CHAT_GLOBAL_MINUTE", "8")),
@@ -352,7 +361,7 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
     async def provider_unavailable(request, error):
         emit("hosted.provider.unavailable", level=40, error_type=type(error).__name__, failure_reason=error.error_code)
         if error.error_code in LOCAL_SEARCH_ERRORS:
-            return JSONResponse({"detail": LOCAL_SEARCH_ERRORS[error.error_code], "code": error.error_code}, status_code=503)
+            return JSONResponse({"detail": local_search_error(error.error_code), "code": error.error_code}, status_code=503)
         if error.error_code == "quota_exhausted":
             return JSONResponse({"detail": UPLOAD_ERROR_MESSAGES["quota_exhausted"], "code": error.error_code}, status_code=503)
         if error.error_code == "rate_limit":
@@ -430,7 +439,8 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
         emit("calendar.unavailable", level=40, error_type=type(error).__name__)
         return JSONResponse({"detail": str(error)}, status_code=503)
 
-    app.include_router(company_router(store, hosted.tenant, identity, calendar_provider, auth, rate, hosted.origin))
+    app.include_router(company_router(store, hosted.tenant, identity, calendar_provider, auth, rate, hosted.origin,
+                                      hosted.guest_bookings))
 
     @app.post("/internal/muse/schedules", include_in_schema=False)
     async def publish_collected_schedules(request: Request):
@@ -498,6 +508,7 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
                 "private_uploads_enabled": auth.enabled or bool(hosted.google_client_id and hosted.workspace_domains),
                 "auth_provider": "supabase" if auth.enabled else "google",
                 "calendar_enabled": calendar_provider.enabled,
+                "guest_booking_requests_enabled": hosted.guest_bookings,
                 "muse_schedule_sync": muse_sync_enabled(),
                 "guest_uploads_enabled": hosted.guest_uploads,
                 "uploads_enabled": hosted.guest_uploads or auth.enabled or bool(hosted.google_client_id and hosted.workspace_domains),
@@ -656,7 +667,7 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
                 return {"detail":str(error),"code":"schedule_source_unavailable","retry_after_seconds":60}
             if isinstance(error, ProviderOperationError):
                 if error.error_code in LOCAL_SEARCH_ERRORS:
-                    return {"detail":LOCAL_SEARCH_ERRORS[error.error_code], "code":error.error_code}
+                    return {"detail":local_search_error(error.error_code), "code":error.error_code}
                 if error.error_code == "quota_exhausted":
                     return {"detail":UPLOAD_ERROR_MESSAGES["quota_exhausted"], "code":error.error_code}
                 if error.error_code == "rate_limit":
@@ -759,7 +770,7 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
             with backend() as (provider, reranker, vectors):
                 report = retrieve(scoped, vectors, provider, reranker, settings, hosted.tenant,
                     question, RetrievalOptions(document_id=document, min_rerank_score=hosted.min_rerank_score,
-                        local_outage_fallback=os.getenv("GSME_LOCAL_OUTAGE_FALLBACK", "yes") == "yes"),
+                        local_outage_fallback=local_fallback_enabled()),
                     **({"on_event":on_event} if on_event else {}))
             if cancelled():
                 raise AnswerCancelled()

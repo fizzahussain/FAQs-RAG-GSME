@@ -169,8 +169,15 @@ one-edit typo in a small FAQ/schedule vocabulary. Flavor identifiers, numbers,
 dates, negation, acronyms and unknown constraints remain exact. This is not a
 general spellchecker and does not alter imported tapeout records.
 
-**Meetings & bookings** requires company sign-in. Anonymous users cannot submit,
-approve or deny requests. Select a calendar, title and time, check availability,
+**Meetings & bookings** accepts visitor requests when
+`GSME_GUEST_BOOKING_REQUESTS_ENABLED=yes` (the default). Visitors provide a name
+and contact email, stored as unverified details for staff review. A separate,
+opaque HttpOnly browser cookie owns only that visitor's requests; losing it loses
+access to those requests. It grants no company membership, private-document
+access or upload privileges. Rate limits apply per visitor and IP. No sign-in
+email, account or invitation is sent for guest requests. Only signed-in staff
+admins can approve or deny. Set the flag to `no` to require company sign-in.
+Select a calendar, title and time, check availability,
 then prepare a proposal. Click **Submit for staff approval**, or close Meetings
 and reply `yes, let's do it` while that proposal is pending in the current tab.
 The request becomes `pending_approval`; this does not create a Google event or
@@ -193,7 +200,8 @@ event. A failed or uncertain Google write remains `creating`; staff can use
 **Check / finish approved booking** to reconcile the same event ID. Denial cannot
 replace cancellation once an event write may have occurred. Requesters can cancel
 their own pending requests or confirmed bookings through My bookings.
-Migration 017 adds review states and reviewer fields, preserving old bookings.
+Migration 017 adds review states and reviewer fields; migration 018 adds optional
+requester contact fields. Both preserve old bookings.
 
 No event is created by retrieval or generated answer text. A meeting is not a
 reservation of foundry capacity. Start/end use the browser's timezone, are sent
@@ -386,7 +394,7 @@ remain rollout checks. The local test suite uses mocked provider responses;
 real PostgreSQL tests require an isolated test database and are skipped otherwise.
 
 Implementation validation on 2026-12-04: with `GSME_TEST_BROWSER=yes`,
-`python -m pytest -q` completed with **438 passed, 66 skipped, 151 subtests passed**
+`python -m pytest -q` completed with **445 passed, 66 skipped, 151 subtests passed**
 and two dependency deprecation warnings. This includes the synthetic Edge sign-in,
 reload, booking submission, staff approval/denial and logout test. Skips include tests requiring isolated services
 or unavailable fixtures; this is not live RAG/upload or production sign-in proof.
@@ -534,3 +542,52 @@ or changed. Synthetic positive/negative regression tests check the new behavior;
 they do not establish a measured improvement on real company questions. Existing
 threshold-sweep tools remain available for numerical tuning when scored examples
 of missed answers and appropriate refusals are available.
+
+### Render collector and hosted-provider troubleshooting
+
+The web service deliberately refuses to answer dates when the authoritative Muse
+source has not been checked within the configured freshness window. Do not bypass
+this by marking old snapshots fresh. The hourly collector must build and complete
+at least one successful publication to restore live schedule answers.
+
+For `gsme-muse-schedule-collector`, inspect the failed deployment's **Build logs**
+on its Deploys page. A filtered service Logs view saying "No logs to show" does
+not establish why an image build failed. After a successful build, use **Runs >
+Trigger Run** and inspect that run's output. Render documents build and run
+history separately: https://render.com/docs/cronjobs . Ensure the existing job is
+Cron/Docker on `dev`, repository root as its build context, and
+`Dockerfile.schedule` as its Dockerfile. Leave its Docker command unset so its
+existing collector CMD runs. Do not recreate the database/disk/web service.
+
+The collector needs `GSME_MUSE_BACKEND_HOSTPORT` from the web service's private
+hostport (or the existing explicit `GSME_MUSE_INGEST_URL`) and the same
+`GSME_MUSE_SYNC_SECRET` environment group as the web app. Both services stay in
+the same region. Missing configuration now fails before browser launch with a
+safe explanation. Run logs flush stages `starting`, `configuration_ready`,
+`fetching`, `collected`, `publishing`, `publish_response` and `failed` without
+credentials or signed URLs. The Dockerfile splits dependency and Chromium
+installation steps and smoke-tests imports/browser launch; CI now builds that
+collector image too. These changes improve diagnosis; the reported Render exit 1
+is not proven fixed without its actual failing build/run output. Local Docker
+validation was unavailable because the Docker daemon was not running.
+
+For `gsme-muse`, set `GSME_LOCAL_OUTAGE_FALLBACK=no`. The Blueprint sets this value,
+and Render defaults to no when the variable is absent. This governs both local
+retrieval reranking and answer generation. Starting Ollama on a laptop cannot
+repair a deployed container's loopback address. With local fallback disabled,
+provider quota/rate-limit/credential errors remain visible rather than being
+replaced by an unreachable Ollama error. Check the hosted provider using the
+reported request ID; disabling fallback does not replenish provider quota.
+Local development retains optional Ollama recovery.
+
+To grant another user app admin access, create/invite their Supabase Auth user,
+then an existing admin opens **Meetings > Company administration > Member access**
+and assigns `supabase:<their-Auth-UUID>` the `admin` role. Bootstrap the first admin
+with `GSME_COMPANY_ADMIN_SUBJECTS`; multiple comma-separated subjects are allowed.
+That is application access, separate from Supabase organization dashboard roles.
+Supabase's default two-emails/hour restriction limits delivery, not the number of
+accounts. Admin user creation can avoid sending an invitation, but this app's
+current magic-link sign-in still sends an email per login. Supporting many staff
+without SMTP calls for an additional login method, such as Supabase Google OAuth
+or password sign-in; neither was enabled by these changes. Google sign-in uses a
+separate Web OAuth client, retaining the existing Calendar Desktop client.

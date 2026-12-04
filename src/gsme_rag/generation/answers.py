@@ -67,6 +67,7 @@ class AnswerSettings:
     compression: str = "none"
     primary_provider: str = "cohere"
     gemini_model: str = ""
+    local_fallback: bool = True
 
     def __post_init__(self):
         if (not self.command_model.startswith("command-") or not self.ollama_model.strip()
@@ -82,7 +83,13 @@ class AnswerSettings:
                    timeout=float(os.getenv("GSME_ANSWER_TIMEOUT", "60")),
                    compression=os.getenv("GSME_CONTEXT_COMPRESSION", "none"),
                    primary_provider=os.getenv("GSME_ANSWER_PROVIDER", "cohere"),
-                   gemini_model=os.getenv("GSME_GEMINI_MODEL", ""))
+                   gemini_model=os.getenv("GSME_GEMINI_MODEL", ""), local_fallback=local_fallback_enabled())
+
+
+def local_fallback_enabled():
+    """A Render container cannot use a workstation's loopback Ollama server."""
+    default = "no" if os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID") else "yes"
+    return os.getenv("GSME_LOCAL_OUTAGE_FALLBACK", default) == "yes"
 
 
 class AnswerProviderUnavailable(RuntimeError):
@@ -619,7 +626,11 @@ def generate_answer(question, retrieval, current, settings=None, primary=None, f
 
     # Retrieval already observed a provider outage: do not immediately call the
     # same exhausted account for generation. Citation/access checks still apply.
-    providers = [(1, fallback)] if retrieval.get("fallback_used") else list(enumerate((primary, fallback)))
+    if not settings.local_fallback and retrieval.get("fallback_used"):
+        response.update(status="provider_unavailable", text="Hosted search is temporarily unavailable. Please try again later.")
+        return finish()
+    providers = ([(1, fallback)] if retrieval.get("fallback_used") else
+                 list(enumerate((primary, fallback))) if settings.local_fallback else [(0, primary)])
     if retrieval.get("fallback_used"):
         response["warnings"].append("local_retrieval_outage_recovery")
     for index, provider in providers:
@@ -688,7 +699,7 @@ def generate_answer(question, retrieval, current, settings=None, primary=None, f
             return finish()
         except AnswerProviderUnavailable:
             emit("answer.provider.unavailable", backend=provider.name, model=provider.model)
-            if index == 0:
+            if index == 0 and settings.local_fallback:
                 if on_event:
                     on_event({"type":"reset", "reason":"primary_provider_unavailable"})
                 response["warnings"].append("primary_answer_provider_unavailable")

@@ -30,6 +30,10 @@ services:
         sync: false
       - key: GSME_GUEST_UPLOADS_ENABLED
         value: "no"
+      - key: GSME_LOCAL_OUTAGE_FALLBACK
+        value: "no"
+      - key: GSME_GUEST_BOOKING_REQUESTS_ENABLED
+        value: "yes"
       - key: GSME_SUPABASE_URL
         sync: false
       - key: GSME_SUPABASE_PUBLISHABLE_KEY

@@ -787,13 +787,17 @@ const bookingState = state => ({proposed:"Draft", pending_approval:"Awaiting sta
 async function loadMeetings() {
   const epoch = sessionEpoch;
   const [me, resources, bookings] = await Promise.all([
-    api("access/me").then(r => r.json()), api("calendar/resources").then(r => r.json()), api("bookings").then(r => r.json())]);
+    credential || companySignedIn ? api("access/me").then(r => r.json()) : Promise.resolve({role:"guest"}),
+    api("calendar/resources").then(r => r.json()), api("bookings").then(r => r.json())]);
   if (epoch !== sessionEpoch) return;
   $("meeting-resource").replaceChildren(...resources.resources.map(r => new Option(`${r.name} (${r.timezone})`, r.id)));
   $("meeting-timezone").textContent = `Your timezone: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`;
   $("meetings-notice").textContent = resources.enabled ? "Check availability, then submit your request. Staff must approve it before it is booked." : "The operator still needs to connect Google Calendar.";
   $("meeting-form").hidden = me.role === "viewer" || !resources.enabled || !resources.resources.length;
   $("company-admin-tools").hidden = me.role !== "admin";
+  $("guest-booking-contact").hidden = me.role !== "guest";
+  $("booking-contact-name").required = me.role === "guest";
+  $("booking-contact-email").required = me.role === "guest";
   $("my-bookings").replaceChildren();
   for (const b of bookings.bookings) {
     const row = document.createElement("div"), text = document.createElement("p");
@@ -824,6 +828,7 @@ async function loadMeetings() {
       const row = document.createElement("div"), text = document.createElement("p");
       const resourceName = resources.resources.find(r => r.id === b.resource_id)?.name || "Calendar";
       text.textContent = `${resourceName}: ${b.title}, ${new Date(b.starts_at).toLocaleString()} to ${new Date(b.ends_at).toLocaleString()} (${bookingState(b.state)})`;
+      if (b.guest_contact) text.textContent += ` Contact supplied by guest (unverified): ${b.requester_name || ""}, ${b.requester_email || ""}.`;
       row.append(text);
       for (const action of b.state === "creating" ? ["approve"] : ["approve", "deny"]) {
         const button = document.createElement("button"); button.type = "button";
@@ -854,8 +859,13 @@ async function loadMeetings() {
 
 function meetingBody() {
   if (!$("meeting-form").reportValidity()) throw new Error("Complete the meeting details.");
-  return {resource_id: $("meeting-resource").value, title: $("meeting-title").value.trim(),
+  const body = {resource_id: $("meeting-resource").value, title: $("meeting-title").value.trim(),
     starts_at: new Date($("meeting-start").value).toISOString(), ends_at: new Date($("meeting-end").value).toISOString()};
+  if (!credential && !companySignedIn) {
+    body.requester_name = $("booking-contact-name").value.trim();
+    body.requester_email = $("booking-contact-email").value.trim();
+  }
+  return body;
 }
 
 function showMeetingProposal(b) {
@@ -879,10 +889,12 @@ async function confirmPendingMeeting() {
 }
 
 $("open-meetings").onclick = async () => {
-  if (!config.private_uploads_enabled) { $("notice").textContent = "The operator needs to configure company sign-in before meetings are available."; return; }
-  if (!credential && !companySignedIn) { $("notice").textContent = "Sign in to book or view meetings."; $("signin").click(); return; }
+  if (!credential && !companySignedIn && !config.guest_booking_requests_enabled) { $("notice").textContent = "Sign in to book or view meetings."; $("signin").click(); return; }
   $("meetings-dialog").showModal(); $("meetings-notice").textContent = "Loading your meetings…";
-  try { await loadMeetings(); } catch (error) { $("meetings-notice").textContent = error.message; }
+  try {
+    if (!credential && !companySignedIn) await api("bookings/session", {method:"POST"});
+    await loadMeetings();
+  } catch (error) { $("meetings-notice").textContent = error.message; }
 };
 $("close-meetings").onclick = () => $("meetings-dialog").close();
 $("refresh-muse-source").onclick = async () => {
