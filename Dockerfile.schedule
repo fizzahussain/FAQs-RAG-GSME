@@ -7,6 +7,9 @@ COPY pyproject.toml README.md ./
 COPY src ./src
 RUN python -m pip install --no-cache-dir ".[websync]"
 RUN python -m pip check
+# Playwright's bundled Node needs this before it can install browser dependencies.
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
 RUN python -m playwright install --with-deps chromium
 # Fail the build with the specific import/browser error before scheduling a job.
 RUN python -c "import gsme_rag.schedules.collector; from playwright.sync_api import sync_playwright; p=sync_playwright().start(); b=p.chromium.launch(headless=True); b.close(); p.stop()"

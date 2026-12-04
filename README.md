@@ -567,9 +567,11 @@ safe explanation. Run logs flush stages `starting`, `configuration_ready`,
 `fetching`, `collected`, `publishing`, `publish_response` and `failed` without
 credentials or signed URLs. The Dockerfile splits dependency and Chromium
 installation steps and smoke-tests imports/browser launch; CI now builds that
-collector image too. These changes improve diagnosis; the reported Render exit 1
-is not proven fixed without its actual failing build/run output. Local Docker
-validation was unavailable because the Docker daemon was not running.
+collector image too. The reproduced build failure was Playwright's bundled Node
+missing `libatomic.so.1`, before its browser dependency installer could start.
+The image installs Debian's `libatomic1` before invoking Playwright. After
+deploying this fix, a successful collector publication is still required to
+restore fresh schedule answers.
 
 For `gsme-muse`, set `GSME_LOCAL_OUTAGE_FALLBACK=no`. The Blueprint sets this value,
 and Render defaults to no when the variable is absent. This governs both local
