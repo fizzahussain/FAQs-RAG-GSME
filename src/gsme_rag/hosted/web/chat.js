@@ -336,7 +336,7 @@ function clearPrivateState() {
   $("signin").hidden = !config.private_uploads_enabled;
   pendingMeeting = null;
   meetingDraftKey = null; meetingDraftSignature = "";
-  $("my-bookings").replaceChildren(); $("member-list").replaceChildren();
+  $("my-bookings").replaceChildren(); $("member-list").replaceChildren(); $("booking-reviews").replaceChildren();
   $("meeting-resource").replaceChildren(); $("meeting-form").reset();
   $("role-form").reset(); $("resource-form").reset();
   $("company-signin-form").reset(); $("company-signin-notice").textContent = "";
@@ -667,7 +667,7 @@ $("ask").onsubmit = async event => {
   }
   if (/^(?:please\s+)?(?:book|schedule|arrange)\s+(?:a\s+)?(?:meeting|appointment|call)\b/i.test(question)) {
     message("user", question);
-    message("assistant", "Choose a calendar and time in Meetings. Review the proposal before confirming your booking.");
+    message("assistant", "Choose a calendar and time in Meetings, then submit your request for staff approval.");
     $("open-meetings").click(); return;
   }
   // A confirmation must refer to the last visible proposal, not an unrelated
@@ -780,6 +780,9 @@ $("signin").onclick = () => {
 // Booking UI calls dedicated APIs; generated answer text cannot execute actions.
 const companyJson = async (path, body, method = "POST") =>
   (await api(path, {method, headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)})).json();
+const bookingState = state => ({proposed:"Draft", pending_approval:"Awaiting staff approval",
+  creating:"Approved; finishing Calendar booking", confirmed:"Confirmed", denied:"Denied",
+  cancelling:"Cancelling", cancelled:"Cancelled", expired:"Expired", conflict:"Time conflict"})[state] || state;
 
 async function loadMeetings() {
   const epoch = sessionEpoch;
@@ -788,20 +791,20 @@ async function loadMeetings() {
   if (epoch !== sessionEpoch) return;
   $("meeting-resource").replaceChildren(...resources.resources.map(r => new Option(`${r.name} (${r.timezone})`, r.id)));
   $("meeting-timezone").textContent = `Your timezone: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`;
-  $("meetings-notice").textContent = resources.enabled ? "Check availability, then review and confirm your meeting." : "The operator still needs to connect Google Calendar.";
+  $("meetings-notice").textContent = resources.enabled ? "Check availability, then submit your request. Staff must approve it before it is booked." : "The operator still needs to connect Google Calendar.";
   $("meeting-form").hidden = me.role === "viewer" || !resources.enabled || !resources.resources.length;
   $("company-admin-tools").hidden = me.role !== "admin";
   $("my-bookings").replaceChildren();
   for (const b of bookings.bookings) {
     const row = document.createElement("div"), text = document.createElement("p");
-    text.textContent = `${b.title} · ${new Date(b.starts_at).toLocaleString()} – ${new Date(b.ends_at).toLocaleString()} · ${b.state}`;
+    text.textContent = `${b.title} · ${new Date(b.starts_at).toLocaleString()} – ${new Date(b.ends_at).toLocaleString()} · ${bookingState(b.state)}`;
     row.append(text);
-    if (me.role !== "viewer" && ["proposed", "creating"].includes(b.state)) {
+    if (me.role !== "viewer" && b.state === "proposed") {
       const retry = document.createElement("button"); retry.type = "button";
       retry.textContent = b.state === "creating" ? "Check / finish booking" : "Review proposal";
       retry.onclick = () => showMeetingProposal(b); row.append(retry);
     }
-    if (me.role !== "viewer" && !["cancelled", "expired", "conflict"].includes(b.state)) {
+    if (me.role !== "viewer" && !["cancelled", "denied", "expired", "conflict"].includes(b.state)) {
       const cancel = document.createElement("button"); cancel.type = "button"; cancel.textContent = "Cancel booking";
       cancel.onclick = async () => {
         if (!window.confirm(`Cancel “${b.title}”?`)) return;
@@ -814,6 +817,31 @@ async function loadMeetings() {
   }
   if (!bookings.bookings.length) $("my-bookings").textContent = "No meetings booked yet.";
   if (me.role === "admin") {
+    const reviews = await (await api("bookings/review")).json();
+    if (epoch !== sessionEpoch) return;
+    $("booking-reviews").replaceChildren();
+    for (const b of reviews.bookings) {
+      const row = document.createElement("div"), text = document.createElement("p");
+      const resourceName = resources.resources.find(r => r.id === b.resource_id)?.name || "Calendar";
+      text.textContent = `${resourceName}: ${b.title}, ${new Date(b.starts_at).toLocaleString()} to ${new Date(b.ends_at).toLocaleString()} (${bookingState(b.state)})`;
+      row.append(text);
+      for (const action of b.state === "creating" ? ["approve"] : ["approve", "deny"]) {
+        const button = document.createElement("button"); button.type = "button";
+        button.textContent = action === "deny" ? "Deny" : b.state === "creating" ? "Check / finish approved booking" : "Approve";
+        button.onclick = async () => {
+          if (!window.confirm(`${action === "deny" ? "Deny" : "Approve"} this meeting request?`)) return;
+          button.disabled = true;
+          try {
+            const result = await companyJson(`bookings/${b.id}/${action}`, {confirmed:true});
+            await loadMeetings();
+            $("meetings-notice").textContent = result.state === "confirmed" ? "Approved and confirmed in Google Calendar." : "Request denied. No Calendar event was created.";
+          } catch (error) { $("meetings-notice").textContent = error.message; button.disabled = false; }
+        };
+        row.append(button);
+      }
+      $("booking-reviews").append(row);
+    }
+    if (!reviews.bookings.length) $("booking-reviews").textContent = "No requests awaiting your review.";
     const members = await (await api("access/members")).json();
     if (epoch !== sessionEpoch) return;
     $("member-list").textContent = `Your subject: ${me.subject}. Explicit roles: ` + members.members.map(m => `${m.subject}: ${m.role}`).join("; ");
@@ -832,7 +860,7 @@ function meetingBody() {
 
 function showMeetingProposal(b) {
   pendingMeeting = b;
-  $("meeting-summary").textContent = `Confirm “${b.title}” from ${new Date(b.starts_at).toLocaleString()} to ${new Date(b.ends_at).toLocaleString()}? Availability will be checked again.`;
+  $("meeting-summary").textContent = `Submit ${b.title} from ${new Date(b.starts_at).toLocaleString()} to ${new Date(b.ends_at).toLocaleString()} for staff approval? This does not reserve the time.`;
   $("meeting-proposal").hidden = false;
 }
 
@@ -844,7 +872,7 @@ async function confirmPendingMeeting() {
     const result = await companyJson(`bookings/${booking.id}/confirm`, {confirmed: true});
     if (epoch !== sessionEpoch) return;
     pendingMeeting = null; $("meeting-proposal").hidden = true;
-    const text = `Meeting confirmed: ${result.title}, ${new Date(result.starts_at).toLocaleString()} to ${new Date(result.ends_at).toLocaleString()}.`;
+    const text = result.state === "confirmed" ? `Meeting confirmed: ${result.title}.` : `Request submitted for staff approval: ${result.title}. Your meeting is not booked until staff approve it.`;
     $("meetings-notice").textContent = text; message("assistant", text);
     await loadMeetings();
   } finally { $("confirm-meeting").disabled = false; }
@@ -882,7 +910,7 @@ $("meeting-form").onsubmit = async event => {
     const proposal = await companyJson("bookings/proposals", b);
     if (epoch !== sessionEpoch) return;
     showMeetingProposal(proposal);
-    message("assistant", `Meeting proposal: ${proposal.title}, ${new Date(proposal.starts_at).toLocaleString()} to ${new Date(proposal.ends_at).toLocaleString()}. Use Confirm in Meetings, or reply “yes, let's do it” to confirm this proposal.`);
+    message("assistant", `Meeting proposal: ${proposal.title}, ${new Date(proposal.starts_at).toLocaleString()} to ${new Date(proposal.ends_at).toLocaleString()}. Use Submit for staff approval in Meetings, or reply yes to submit this request.`);
   } catch (error) { $("meetings-notice").textContent = error.message; }
   finally { button.disabled = false; }
 };

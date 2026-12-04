@@ -98,12 +98,12 @@ class AnswerTests(TestCase):
         result=generate_answer(question,context,lambda _:True,primary=provider('cohere',{'status':'clarification_needed','claims':[]}))
         self.assertEqual(result['status'],'clarification_needed')
 
-    def test_stage_recovery_preserves_model_refusal_and_source_revocation(self):
+    def test_direct_stage_evidence_recovers_false_abstention_and_preserves_revocation(self):
         context=report();context['results'][0]['context_parts'][0]['text']='Manufacturing involves three key stages: preparation, processing, and inspection.'
         question='What are the three main semiconductor manufacturing stages?'
         primary=provider('cohere',{'status':'insufficient_evidence','claims':[]});fallback=provider('ollama')
         result=generate_answer(question,context,lambda _:True,primary=primary,fallback=fallback)
-        self.assertEqual(result['status'],'insufficient_evidence');fallback.generate.assert_not_called()
+        self.assertEqual(result['status'],'answered');fallback.generate.assert_not_called()
         active=True
         primary=provider('cohere')
         def revoked(*args):
@@ -143,6 +143,14 @@ class AnswerTests(TestCase):
         self.assertEqual(result['provider'],'source_extracts')
         self.assertIn('IDMs own and operate',result['text'])
         self.assertEqual({c['chunk_id'] for c in result['citations']},{'c1','c2'})
+        refusal = provider('cohere',{'status':'insufficient_evidence','claims':[]})
+        recovered = generate_answer('What is the difference between fabless companies and IDMs?',
+                                   source,lambda _:True,primary=refusal)
+        self.assertEqual(recovered['status'],'answered')
+        self.assertEqual(recovered['answer_protocol'],'verbatim_comparison_extracts_v1')
+        unsupported = generate_answer('Compare fabless and IDM costs in 2030',source,
+                                      lambda _:True,primary=refusal)
+        self.assertEqual(unsupported['status'],'insufficient_evidence')
         constrained=generate_answer('Compare fabless and IDM costs in 2030',source,lambda _:True,primary=primary)
         self.assertEqual(constrained['status'],'clarification_needed')
 

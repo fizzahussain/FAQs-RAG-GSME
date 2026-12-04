@@ -1,4 +1,4 @@
-"""Booking domain: proposals, explicit confirmation, conflict checks and recovery.
+"""Booking requests, separate staff approval, conflict checks and recovery.
 
 No LLM writes events. Database resource locks serialize this application's
 bookings. External calendar writers can still race a free/busy check.
@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .calendar_provider import CalendarConflict, CalendarUnavailable, parse_time
+from .roles import CompanyRoles
 from gsme_rag.observability import emit
 
 
@@ -84,6 +85,15 @@ class BookingService:
                    (self.tenant, principal.subject, action, str(booking_id)))
         emit("booking.action", action=action, booking_id=str(booking_id))
 
+    def _reviewable(self, db, booking_id, principal):
+        row = db.execute("SELECT * FROM calendar_bookings WHERE tenant_id=%s AND id=%s FOR UPDATE",
+                         (self.tenant, booking_id)).fetchone()
+        if not row:
+            raise HTTPException(404, "Booking unavailable")
+        if row["owner_subject"] == principal.subject:
+            raise HTTPException(403, "Another staff member must review your booking request")
+        return row
+
     def _future(self, window):
         if window.starts_at <= self.clock() + timedelta(minutes=2):
             raise HTTPException(422, "Choose a start at least two minutes in the future")
@@ -105,7 +115,7 @@ class BookingService:
         return {"available": not local_busy and not busy, "resource_id": resource_id,
                 "starts_at": window.starts_at, "ends_at": window.ends_at,
                 "checked_at": self.clock(), "timezone": resource["timezone"],
-                "message": "Availability is checked again when you confirm."}
+                "message": "Availability is checked again when staff approve your request."}
 
     def propose(self, principal, body):
         self._future(body)
@@ -142,30 +152,61 @@ class BookingService:
             return False
 
     def confirm(self, principal, booking_id):
+        """The requester's confirmation submits for review; it never writes Google."""
+        with self.store.connect() as db:
+            row = self._owned(db, booking_id, principal, lock=True)
+            if row["state"] in {"pending_approval", "creating", "confirmed"}:
+                return public_booking(row)
+            if row["state"] != "proposed":
+                raise HTTPException(409, "This request cannot be submitted")
+            if row["expires_at"] <= self.clock():
+                raise HTTPException(409, "Proposal expired; choose a new time")
+            self._future(TimeWindow(starts_at=row["starts_at"], ends_at=row["ends_at"]))
+            row = db.execute("""UPDATE calendar_bookings SET state='pending_approval',updated_at=now()
+                WHERE id=%s RETURNING *""", (booking_id,)).fetchone()
+            self._audit(db, principal, "booking.submitted", booking_id)
+            return public_booking(row)
+
+    def deny(self, principal, booking_id):
+        CompanyRoles(self.store, self.tenant).require(principal, "admin")
+        with self.store.connect() as db:
+            row = self._reviewable(db, booking_id, principal)
+            if row["state"] == "denied":
+                return public_booking(row)
+            if row["state"] != "pending_approval":
+                raise HTTPException(409, "Only pending requests can be denied; an approved booking must be cancelled")
+            row = db.execute("""UPDATE calendar_bookings SET state='denied',reviewed_by=%s,
+                reviewed_at=now(),updated_at=now() WHERE id=%s RETURNING *""",
+                (principal.subject, booking_id)).fetchone()
+            self._audit(db, principal, "booking.denied", booking_id)
+            return public_booking(row)
+
+    def approve(self, principal, booking_id):
+        CompanyRoles(self.store, self.tenant).require(principal, "admin")
         # Reserve in a committed transaction before the external write. A lost
         # response leaves 'creating', so retries reconcile the same Google ID.
         with self.store.connect() as db:
-            row = self._owned(db, booking_id, principal, lock=True)
+            row = self._reviewable(db, booking_id, principal)
             resource = self._resource(db, row["resource_id"], lock=True)
             if row["state"] == "confirmed":
                 event = self.provider.get(resource["calendar_id"], row["event_id"])
                 if not event or not self._matches_event(event, row):
                     raise CalendarUnavailable("This meeting changed in Google Calendar; operator reconciliation required")
                 return public_booking(row)
-            if row["state"] not in {"proposed", "creating"}:
-                raise HTTPException(409, "This booking cannot be confirmed")
-            if row["state"] == "proposed":
-                if row["expires_at"] <= self.clock() or row["starts_at"] <= self.clock():
-                    raise HTTPException(409, "Proposal expired; choose a new time")
+            if row["state"] not in {"pending_approval", "creating"}:
+                raise HTTPException(409, "Only submitted requests can be approved")
+            if row["state"] == "pending_approval":
+                self._future(TimeWindow(starts_at=row["starts_at"], ends_at=row["ends_at"]))
                 if self._overlap(db, row["resource_id"], row["starts_at"], row["ends_at"], row["id"]):
                     raise HTTPException(409, "Time overlaps another booking")
                 if self.provider.busy(resource["calendar_id"], row["starts_at"], row["ends_at"]):
                     raise HTTPException(409, "Calendar is busy; choose another time")
-                db.execute("UPDATE calendar_bookings SET state='creating',updated_at=now() WHERE id=%s", (booking_id,))
-                self._audit(db, principal, "booking.creating", booking_id)
+                db.execute("""UPDATE calendar_bookings SET state='creating',reviewed_by=%s,
+                    reviewed_at=now(),updated_at=now() WHERE id=%s""", (principal.subject, booking_id))
+                self._audit(db, principal, "booking.approved", booking_id)
         # Serialize retries for the same resource during reconciliation too.
         with self.store.connect() as db:
-            row = self._owned(db, booking_id, principal, lock=True)
+            row = self._reviewable(db, booking_id, principal)
             resource = self._resource(db, row["resource_id"], lock=True)
             if row["state"] == "confirmed":
                 return public_booking(row)
@@ -193,9 +234,9 @@ class BookingService:
     def cancel(self, principal, booking_id):
         with self.store.connect() as db:
             row = self._owned(db, booking_id, principal, lock=True)
-            if row["state"] == "cancelled":
+            if row["state"] in {"cancelled", "denied"}:
                 return public_booking(row)
-            if row["state"] == "proposed":
+            if row["state"] in {"proposed", "pending_approval"}:
                 row = db.execute("UPDATE calendar_bookings SET state='cancelled',updated_at=now() WHERE id=%s RETURNING *",
                                  (booking_id,)).fetchone()
                 self._audit(db, principal, "booking.cancelled", booking_id)

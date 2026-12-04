@@ -22,6 +22,8 @@ class CompanyBrowserTests(TestCase):
         proposal = {}
         writes, errors = [], []
         signed_in = False
+        role = "member"
+        calendar_writes = []
 
         def handler(route):
             nonlocal signed_in
@@ -47,7 +49,13 @@ class CompanyBrowserTests(TestCase):
                 signed_in = False
                 data = {"message":"Signed out"}
             elif path == "/api/access/me":
-                data = {"subject":"supabase:"+str(uuid4()), "role":"member"}
+                data = {"subject":"supabase:"+str(uuid4()), "role":role}
+            elif path == "/api/bookings/review":
+                data = {"bookings":[b for b in proposal.values() if b["state"] == "pending_approval"]}
+            elif path == "/api/access/members":
+                data = {"members":[]}
+            elif path == "/api/integrations/muse/schedules":
+                data = {"enabled":False,"sources":[]}
             elif path == "/api/calendar/resources":
                 data = {"enabled":True, "resources":[{"id":resource_id, "name":"Test team", "timezone":"Asia/Karachi"}]}
             elif path.endswith("/availability"):
@@ -60,8 +68,16 @@ class CompanyBrowserTests(TestCase):
                 proposal[booking_id] = data
             elif path.endswith("/confirm"):
                 writes.append(route.request.post_data_json)
-                proposal[booking_id]["state"] = "confirmed"
+                proposal[booking_id]["state"] = "pending_approval"
                 data = proposal[booking_id]
+            elif path.endswith("/approve") or path.endswith("/deny"):
+                key = path.split("/")[-2]
+                if path.endswith("/approve"):
+                    calendar_writes.append(key)
+                    proposal[key]["state"] = "confirmed"
+                else:
+                    proposal[key]["state"] = "denied"
+                data = proposal[key]
             else:
                 raise AssertionError("Unexpected browser request: " + path)
             route.fulfill(content_type="application/json", body=json.dumps(data))
@@ -99,8 +115,24 @@ class CompanyBrowserTests(TestCase):
                 page.locator("#close-meetings").click()
                 page.locator("#question").fill("yes, let's do it")
                 page.locator("#question").press("Enter")
-                expect(page.locator("#messages")).to_contain_text("Meeting confirmed")
+                expect(page.locator("#messages")).to_contain_text("Request submitted for staff approval")
                 self.assertEqual(writes, [{"confirmed":True}])
+                self.assertFalse(calendar_writes)
+                denied_id = str(uuid4())
+                proposal[denied_id] = {**proposal[booking_id], "id":denied_id, "title":"Denied request"}
+                role = "admin"
+                page.reload()
+                expect(page.locator("#signout")).to_be_visible()
+                page.locator("#open-meetings").click()
+                page.locator("#company-admin-tools summary").click()
+                page.on("dialog", lambda dialog: dialog.accept())
+                page.get_by_role("button", name="Approve", exact=True).first.click()
+                expect(page.locator("#meetings-notice")).to_contain_text("Approved and confirmed")
+                page.get_by_role("button", name="Deny", exact=True).click()
+                expect(page.locator("#meetings-notice")).to_contain_text("Request denied")
+                self.assertEqual(calendar_writes,[booking_id])
+                self.assertEqual(proposal[denied_id]["state"],"denied")
+                page.locator("#close-meetings").click()
                 page.locator("#signout").click()
                 expect(page.locator("#my-bookings")).to_be_empty()
                 expect(page.locator("#meeting-title")).to_have_value("")

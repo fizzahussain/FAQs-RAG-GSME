@@ -169,19 +169,41 @@ one-edit typo in a small FAQ/schedule vocabulary. Flavor identifiers, numbers,
 dates, negation, acronyms and unknown constraints remain exact. This is not a
 general spellchecker and does not alter imported tapeout records.
 
-**Meetings & bookings** opens the live-calendar workflow. Company sign-in is
-required. Select a calendar, title and time, check availability, then prepare a
-proposal. Confirm the displayed proposal with its button or reply `yes, let's do
-it` while that proposal is pending in the current tab. No event is created by
-retrieval or generated answer text. A meeting is not a reservation of foundry
-capacity. Start/end use the browser's timezone, are transmitted with UTC offsets,
-and display in the browser's timezone. Bookings support 5-minute to 8-hour
-durations within the next year. Proposals expire after ten minutes.
+**Meetings & bookings** requires company sign-in. Anonymous users cannot submit,
+approve or deny requests. Select a calendar, title and time, check availability,
+then prepare a proposal. Click **Submit for staff approval**, or close Meetings
+and reply `yes, let's do it` while that proposal is pending in the current tab.
+The request becomes `pending_approval`; this does not create a Google event or
+reserve the slot. Draft proposals expire after ten minutes. Submitted requests
+remain reviewable until their start time (approval needs at least two minutes).
+
+A separate signed-in staff administrator opens **Meetings > Company
+administration > Meeting requests awaiting staff review** and selects **Approve**
+or **Deny**. The current server-owned `admin` role designates staff approvers;
+ordinary members and viewers cannot review requests. An administrator cannot
+approve or deny their own request, so configure at least one other trusted admin
+if administrators also request meetings. Use the existing company role controls
+or bootstrap subject setting; do not promote ordinary booking users to admin.
+The requester and reviewer never gain access to each other's private documents.
+
+Approval rechecks local conflicts and Google availability, records the reviewer
+and time, then creates/reconciles the Google event. Only a verified Google event
+response marks the booking `confirmed`. Denial records `denied` and creates no
+event. A failed or uncertain Google write remains `creating`; staff can use
+**Check / finish approved booking** to reconcile the same event ID. Denial cannot
+replace cancellation once an event write may have occurred. Requesters can cancel
+their own pending requests or confirmed bookings through My bookings.
+Migration 017 adds review states and reviewer fields, preserving old bookings.
+
+No event is created by retrieval or generated answer text. A meeting is not a
+reservation of foundry capacity. Start/end use the browser's timezone, are sent
+with UTC offsets and display in that timezone. Bookings support 5-minute to
+8-hour durations within the next year.
 
 The read API is `/api/calendar/*`; mutations use `/api/bookings/*` and require
 explicit confirmation. These are distinct routes/modules in the same Render
 service. A company member can list and cancel their own bookings and recover a
-pending confirmation. A stable provider event ID and durable `creating` state
+pending request. A stable provider event ID and durable `creating` state
 allow retries after a lost provider response. PostgreSQL resource locks serialize
 application bookings. Google Calendar does not offer an atomic check-and-book
 operation: a person writing directly to that calendar can race our check. Use a
@@ -191,8 +213,8 @@ shows locally recorded status; it is not a background sync of external edits.
 
 Roles are server-owned and checked on each signed-in request. `viewer` can search
 and check availability; `member` can also upload/manage their own documents and
-book/cancel their own meetings; `admin` can additionally configure calendars and
-assign roles. `disabled` revokes signed-in access immediately. Public FAQs remain
+request/cancel their own meetings; `admin` can additionally approve/deny other
+users' meeting requests, configure calendars and assign roles. `disabled` revokes signed-in access immediately. Public FAQs remain
 public when guest access is enabled. Administrators do not acquire access to
 other users' private sources or chats. Assign explicit roles in Meetings → Company
 administration or `/api/access/members`; bootstrap administrators using exact
@@ -311,9 +333,10 @@ No Supabase service-role key is required.
    add the dedicated calendar ID (Calendar settings → Integrate calendar), a name
    and timezone. The organizer must have access to it. Availability will fail
    closed if the ID or access is wrong.
-5. In a dedicated test calendar, book a future synthetic meeting, verify it in
-   Google Calendar, retry its confirmation, attempt an overlap from a second user,
-   then cancel it. These live checks need configured credentials; automated tests
+5. In a dedicated test calendar, submit a future synthetic meeting request.
+   Sign in as a different staff admin and approve it, then verify it in Google
+   Calendar. Retry approval, test denial on another request, attempt an overlap
+   from a second requester, then cancel the approved booking. These live checks need configured credentials; automated tests
    use a synthetic calendar and never create Google events or send invitations.
 
 Read-only connectivity check (no emails or event writes):
@@ -363,9 +386,9 @@ remain rollout checks. The local test suite uses mocked provider responses;
 real PostgreSQL tests require an isolated test database and are skipped otherwise.
 
 Implementation validation on 2026-12-04: with `GSME_TEST_BROWSER=yes`,
-`python -m pytest -q` completed with **434 passed, 63 skipped, 151 subtests passed**
+`python -m pytest -q` completed with **438 passed, 66 skipped, 151 subtests passed**
 and two dependency deprecation warnings. This includes the synthetic Edge sign-in,
-reload, booking and logout test. Skips include tests requiring isolated services
+reload, booking submission, staff approval/denial and logout test. Skips include tests requiring isolated services
 or unavailable fixtures; this is not live RAG/upload or production sign-in proof.
 Focused Ruff checks pass with FastAPI's existing dependency-default pattern
 excluded (`--ignore B008`); `git diff --check` passes. Render and Supabase plugins
@@ -487,3 +510,27 @@ process. For opt-in isolated PostgreSQL/Qdrant tests, use a database named
 `GSME_MUSE_SYNC_ENABLED=no` so hosted API fixtures do not call the live website.
 Live website checks use `MuseWebsite.fetch()` separately and never publish by
 themselves.
+
+### Evidence sufficiency tuning
+
+A single direct source passage is sufficient to answer a supported fact. The
+answer prompt no longer requires evidence for every part of a multi-part question
+before answering any part; it asks for supported parts and explicit limits on
+missing details. Exact citations, source authorization/currentness, numeric/URL
+checks, and the guards against unsupported comparisons remain enforced.
+
+For basic semiconductor three-stage questions and fabless/IDM comparisons,
+existing verbatim source-extraction recovery now also handles a model's
+`insufficient_evidence` response. It uses only the explicit source statements;
+extra constraints, missing definitions, or conflicting/unreviewed stage lists
+still prevent recovery. It never asks a second model to override a refusal.
+The bounded prompt budget increases from 6,000 to 6,600 bytes so the additional
+sufficiency instructions do not displace previously supported intact passages.
+
+`GSME_MIN_RERANK_SCORE` is unset in the local configuration: there is no numeric
+retrieval cutoff to lower there. This change tunes the answer sufficiency rule,
+not an invented calibrated score. No production Render threshold was inspected
+or changed. Synthetic positive/negative regression tests check the new behavior;
+they do not establish a measured improvement on real company questions. Existing
+threshold-sweep tools remain available for numerical tuning when scored examples
+of missed answers and appropriate refusals are available.

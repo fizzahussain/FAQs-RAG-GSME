@@ -68,7 +68,7 @@
 <!-- Meeting writes always require a visible proposal and explicit confirmation. -->
 <dialog id="meetings-dialog" aria-labelledby="meetings-title">
   <div class="viewer-heading"><h2 id="meetings-title">Meetings</h2><button id="close-meetings" type="button">Close</button></div>
-  <p>Book a meeting with the team. A meeting does not reserve tapeout capacity.</p>
+  <p>Request a meeting with the team. A separate staff member must approve it before it is booked. A meeting does not reserve tapeout capacity.</p>
   <p id="meetings-notice" role="status"></p>
   <form id="meeting-form">
     <label>Calendar<select id="meeting-resource" required></select></label>
@@ -78,10 +78,11 @@
     <p id="meeting-timezone"></p><button type="button" id="check-meeting">Check availability</button>
     <button type="submit">Prepare booking</button>
   </form>
-  <div id="meeting-proposal" hidden><p id="meeting-summary"></p><button id="confirm-meeting" type="button">Yes, confirm this booking</button></div>
+  <div id="meeting-proposal" hidden><p id="meeting-summary"></p><button id="confirm-meeting" type="button">Submit for staff approval</button></div>
   <h3>My bookings</h3><div id="my-bookings"></div>
   <details id="company-admin-tools" hidden><summary>Company administration</summary>
     <h3>Muse website schedules</h3><p id="muse-source-status">Loading source status…</p><button id="refresh-muse-source" type="button">Refresh public schedules now</button>
+    <h3>Meeting requests awaiting staff review</h3><div id="booking-reviews"></div>
     <form id="resource-form"><h3>Add booking calendar</h3><label>Name<input id="resource-name" required maxlength="120"></label><label>Google Calendar ID<input id="resource-calendar" required></label><label>Timezone<input id="resource-timezone" value="Asia/Karachi" required></label><button type="submit">Save calendar</button></form>
     <form id="role-form"><h3>Member access</h3><label>Verified subject ID<input id="role-subject" required placeholder="supabase:... or google:..."></label><label>Role<select id="role-value"><option>viewer</option><option>member</option><option>admin</option><option>disabled</option></select></label><button type="submit">Update role</button></form><div id="member-list"></div>
   </details>

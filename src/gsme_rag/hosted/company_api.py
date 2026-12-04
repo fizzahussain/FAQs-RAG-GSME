@@ -197,6 +197,24 @@ def company_router(store, tenant, identity, provider, auth, rate, origin):
                               (tenant, principal.subject)).fetchall()
         return {"bookings": [public_booking(row) for row in rows]}
 
+    @router.get("/bookings/review", tags=["Booking approval"])
+    def review_queue(principal=Depends(admin)):
+        with store.connect() as db:
+            rows = db.execute("""SELECT * FROM calendar_bookings WHERE tenant_id=%s
+                AND state IN ('pending_approval','creating') AND owner_subject<>%s
+                ORDER BY created_at LIMIT 100""", (tenant, principal.subject)).fetchall()
+        return {"bookings": [public_booking(row) for row in rows]}
+
+    @router.post("/bookings/{booking_id}/approve", tags=["Booking approval"])
+    def approve(booking_id: UUID, body: Confirmation, principal=Depends(admin)):
+        rate("booking-review:" + principal.subject, 20)
+        return bookings.approve(principal, booking_id)
+
+    @router.post("/bookings/{booking_id}/deny", tags=["Booking approval"])
+    def deny(booking_id: UUID, body: Confirmation, principal=Depends(admin)):
+        rate("booking-review:" + principal.subject, 20)
+        return bookings.deny(principal, booking_id)
+
     @router.post("/bookings/proposals", tags=["Booking commands"], status_code=201)
     def propose(body: BookingProposal, principal=Depends(member)):
         return bookings.propose(principal, body)

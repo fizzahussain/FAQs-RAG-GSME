@@ -60,6 +60,7 @@ class MemoryBookingStore:
     """Transaction fixture only; real SQL/concurrency tests use PostgreSQL below."""
     def __init__(self, tenant, resource):
         self.tenant, self.resource, self.rows, self.lock = tenant, resource, {}, RLock()
+        self.roles = {}
 
     @contextmanager
     def connect(self):
@@ -74,15 +75,18 @@ class MemoryBookingStore:
     def execute(self, sql, values=()):
         sql = " ".join(sql.split())
         result = None
-        if sql.startswith("SELECT * FROM booking_resources"):
+        if sql.startswith("SELECT role FROM company_members"):
+            role = self.roles.get(values[1])
+            result = {"role": role} if role else None
+        elif sql.startswith("SELECT * FROM booking_resources"):
             result = self.resource if values[0] == self.tenant and values[1] == self.resource["id"] else None
         elif sql.startswith("SELECT * FROM calendar_bookings"):
             if "idempotency_key=%s" in sql:
                 result = next((r for r in self.rows.values() if (r["tenant_id"], r["owner_subject"], r["idempotency_key"]) == values), None)
             else:
-                tenant, key, owner = values
+                tenant, key = values[:2]
                 row = self.rows.get(key)
-                result = row if row and row["tenant_id"] == tenant and row["owner_subject"] == owner else None
+                result = row if row and row["tenant_id"] == tenant and (len(values) == 2 or row["owner_subject"] == values[2]) else None
         elif sql.startswith("SELECT 1 FROM calendar_bookings"):
             tenant, resource, end, start, exclude, _ = values
             result = next((r for r in self.rows.values() if r["tenant_id"] == tenant
@@ -95,8 +99,10 @@ class MemoryBookingStore:
             self.rows[result["id"]] = result
         elif sql.startswith("UPDATE calendar_bookings"):
             state = sql.split("state='")[1].split("'")[0]
-            result = self.rows[values[0]]
+            result = self.rows[values[-1]]
             result["state"] = state
+            if "reviewed_by=%s" in sql:
+                result["reviewed_by"] = values[0]
         elif sql.startswith("INSERT INTO company_action_audit"):
             pass
         else:
@@ -105,6 +111,10 @@ class MemoryBookingStore:
 
 
 class LifecycleCases:
+    def approved(self, owner, booking_id):
+        self.service.confirm(owner, booking_id)
+        return self.service.approve(self.reviewer, booking_id)
+
     def proposal(self, **changes):
         body = dict(resource_id=self.resource["id"], title="Synthetic meeting",
                     starts_at=self.now+timedelta(days=1), ends_at=self.now+timedelta(days=1, hours=1),
@@ -119,18 +129,47 @@ class LifecycleCases:
         self.assertEqual(self.provider.writes, 0)
         again = self.service.propose(self.owner, body)
         self.assertEqual(result["id"], again["id"])
-        confirmed = self.service.confirm(self.owner, result["id"])
+        confirmed = self.approved(self.owner, result["id"])
         self.assertEqual(confirmed["state"], "confirmed")
-        self.service.confirm(self.owner, result["id"])
+        self.approved(self.owner, result["id"])
         self.assertEqual(self.provider.writes, 1)
+
+    def test_submission_requires_staff_approval_and_pending_can_be_cancelled(self):
+        result = self.service.propose(self.owner, self.proposal())
+        for _ in range(2):
+            submitted = self.service.confirm(self.owner, result["id"])
+            self.assertEqual(submitted["state"], "pending_approval")
+        self.assertEqual(self.provider.writes, 0)
+        self.assertEqual(self.service.cancel(self.owner, result["id"])["state"], "cancelled")
+        with self.assertRaises(HTTPException):
+            self.service.approve(self.reviewer, result["id"])
+        self.assertEqual(self.provider.writes, 0)
+
+    def test_deny_is_repeatable_and_cannot_be_overridden_by_requester(self):
+        result = self.service.propose(self.owner, self.proposal())
+        self.service.confirm(self.owner, result["id"])
+        for _ in range(2):
+            self.assertEqual(self.service.deny(self.reviewer, result["id"])["state"], "denied")
+        for action, actor in ((self.service.confirm, self.owner), (self.service.approve, self.reviewer)):
+            with self.assertRaises(HTTPException):
+                action(actor, result["id"])
+        self.assertEqual(self.provider.writes, 0)
+
+    def test_drafts_cannot_be_approved_before_owner_submits(self):
+        result = self.service.propose(self.owner, self.proposal())
+        for action in (self.service.approve, self.service.deny):
+            with self.assertRaises(HTTPException) as error:
+                action(self.reviewer, result["id"])
+            self.assertEqual(error.exception.status_code, 409)
+        self.assertEqual(self.provider.writes, 0)
 
     def test_lost_provider_response_recovers_same_event(self):
         result = self.service.propose(self.owner, self.proposal())
         self.provider.fail_after_write = True
         with self.assertRaises(CalendarUnavailable):
-            self.service.confirm(self.owner, result["id"])
+            self.approved(self.owner, result["id"])
         self.provider.fail_after_write = False
-        self.assertEqual(self.service.confirm(self.owner, result["id"])["state"], "confirmed")
+        self.assertEqual(self.approved(self.owner, result["id"])["state"], "confirmed")
         self.assertEqual(self.provider.writes, 1)
 
     def test_owner_and_tenant_boundaries(self):
@@ -146,14 +185,14 @@ class LifecycleCases:
 
     def test_overlap_blocked_and_adjacent_booking_allowed(self):
         first = self.service.propose(self.owner, self.proposal())
-        self.service.confirm(self.owner, first["id"])
+        self.approved(self.owner, first["id"])
         second = self.service.propose(self.owner, self.proposal())
         with self.assertRaises(HTTPException) as error:
-            self.service.confirm(self.owner, second["id"])
+            self.approved(self.owner, second["id"])
         self.assertEqual(error.exception.status_code, 409)
         third = self.service.propose(self.owner, self.proposal(starts_at=self.now+timedelta(days=1,hours=1),
                                     ends_at=self.now+timedelta(days=1,hours=2)))
-        self.assertEqual(self.service.confirm(self.owner, third["id"])["state"], "confirmed")
+        self.assertEqual(self.approved(self.owner, third["id"])["state"], "confirmed")
 
     def test_live_busy_expiry_and_changed_idempotency_key(self):
         body = self.proposal()
@@ -162,29 +201,33 @@ class LifecycleCases:
             self.service.propose(self.owner, body.model_copy(update={"title": "Different request"}))
         self.provider.external_busy = True
         with self.assertRaises(HTTPException) as error:
-            self.service.confirm(self.owner, result["id"])
+            self.approved(self.owner, result["id"])
         self.assertEqual(error.exception.status_code, 409)
         self.provider.external_busy = False
         self.service.clock = lambda: self.now + timedelta(minutes=11)
+        # Submitted requests remain reviewable after the ten-minute draft expiry.
+        self.assertEqual(self.service.approve(self.reviewer, result["id"])["state"], "confirmed")
+        expired = self.service.propose(self.owner, self.proposal())
+        self.service.clock = lambda: self.now + timedelta(minutes=22)
         with self.assertRaises(HTTPException):
-            self.service.confirm(self.owner, result["id"])
-        self.assertEqual(self.provider.writes, 0)
+            self.service.confirm(self.owner, expired["id"])
+        self.assertEqual(self.provider.writes, 1)
 
     def test_cancel_is_owner_only_repeatable_and_releases_slot(self):
         result = self.service.propose(self.owner, self.proposal())
-        self.service.confirm(self.owner, result["id"])
+        self.approved(self.owner, result["id"])
         self.assertEqual(self.service.cancel(self.owner, result["id"])["state"], "cancelled")
         self.assertEqual(self.service.cancel(self.owner, result["id"])["state"], "cancelled")
         self.assertFalse(self.provider.events)
         replacement = self.service.propose(self.owner, self.proposal())
-        self.assertEqual(self.service.confirm(self.owner, replacement["id"])["state"], "confirmed")
+        self.assertEqual(self.approved(self.owner, replacement["id"])["state"], "confirmed")
 
     def test_parallel_confirmations_create_only_one_event(self):
         first = self.service.propose(self.owner, self.proposal())
         second = self.service.propose(self.owner, self.proposal())
         def confirm(booking):
             try:
-                return self.service.confirm(self.owner, booking["id"])["state"]
+                return self.approved(self.owner, booking["id"])["state"]
             except HTTPException as error:
                 return error.status_code
         with ThreadPoolExecutor(max_workers=2) as executor:
@@ -200,6 +243,23 @@ class BookingUnitTests(LifecycleCases, TestCase):
         self.store = MemoryBookingStore("tenant", self.resource)
         self.provider, self.owner = CalendarFixture(), Principal("supabase:" + str(uuid4()))
         self.service = BookingService(self.store, "tenant", self.provider, clock=lambda: self.now)
+        self.reviewer = Principal("supabase:" + str(uuid4()))
+        self.store.roles[self.reviewer.subject] = "admin"
+
+    def test_member_cannot_review_and_admin_cannot_review_own_request(self):
+        result = self.service.propose(self.owner, self.proposal())
+        self.service.confirm(self.owner, result["id"])
+        self.store.roles[self.owner.subject] = "member"
+        for action in (self.service.approve, self.service.deny):
+            with self.assertRaises(HTTPException) as error:
+                action(self.owner, result["id"])
+            self.assertEqual(error.exception.status_code, 403)
+        self.store.roles[self.owner.subject] = "admin"
+        for action in (self.service.approve, self.service.deny):
+            with self.assertRaises(HTTPException) as error:
+                action(self.owner, result["id"])
+            self.assertEqual(error.exception.status_code, 403)
+        self.assertEqual(self.provider.writes, 0)
 
 
 TEST_DB = os.getenv("GSME_TEST_DATABASE_URL", "")
@@ -219,10 +279,13 @@ class BookingPostgresTests(LifecycleCases, TestCase):
                        (self.resource["id"], self.tenant, self.resource["calendar_id"], self.resource["timezone"]))
         self.provider, self.owner = CalendarFixture(), Principal("supabase:" + str(uuid4()))
         self.service = BookingService(self.store, self.tenant, self.provider, clock=lambda: self.now)
+        self.reviewer = Principal("supabase:" + str(uuid4()))
+        with self.store.connect() as db:
+            db.execute("INSERT INTO company_members(tenant_id,subject,role) VALUES(%s,%s,'admin')", (self.tenant,self.reviewer.subject))
 
     def tearDown(self):
         with self.store.connect() as db:
-            for table in ("calendar_bookings", "booking_resources", "company_action_audit"):
+            for table in ("calendar_bookings", "booking_resources", "company_action_audit", "company_members"):
                 db.execute(f"DELETE FROM {table} WHERE tenant_id=%s", (self.tenant,))
 
 
@@ -282,6 +345,12 @@ class CompanySecurityTests(TestCase):
             self.assertEqual(client.post("/api/bookings/proposals", json=body).status_code, 401)
             self.assertEqual(client.post("/api/bookings/proposals", json=body, headers={"Authorization":"Bearer verified"}).status_code, 403)
             self.assertEqual(client.put("/api/access/members", json={"subject":"google:123", "role":"admin"}, headers={"Authorization":"Bearer verified"}).status_code, 403)
+            for action in ("approve", "deny"):
+                path = f"/api/bookings/{uuid4()}/{action}"
+                self.assertEqual(client.post(path, json={"confirmed":True}).status_code, 401)
+                self.assertEqual(client.post(path, json={"confirmed":True}, headers={"Authorization":"Bearer verified"}).status_code, 403)
+            self.assertEqual(client.get("/api/bookings/review").status_code, 401)
+            self.assertEqual(client.get("/api/bookings/review", headers={"Authorization":"Bearer verified"}).status_code, 403)
 
     def test_google_availability_errors_do_not_become_free_slots(self):
         provider = GoogleCalendar()
@@ -315,7 +384,7 @@ class CompanySecurityTests(TestCase):
         result = fixture.service.propose(fixture.owner, fixture.proposal())
         with patch.object(fixture.provider, "create", return_value={"id":"wrong-event"}):
             with self.assertRaises(CalendarUnavailable):
-                fixture.service.confirm(fixture.owner, result["id"])
+                fixture.approved(fixture.owner, result["id"])
         self.assertEqual(fixture.store.rows[result["id"]]["state"], "creating")
 
     def test_google_transport_uses_stable_private_event_without_attendee_emails(self):
