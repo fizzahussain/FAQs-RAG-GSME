@@ -167,6 +167,7 @@ class CompanyBrowserTests(TestCase):
                 page.locator("#close-company-signin").click()
                 page.goto("http://localhost/")
                 page.locator("#signin").click()
+                page.locator("#password-signin-options summary").click()
                 page.locator("#company-email").fill("synthetic@example.test")
                 page.locator("#send-company-link").click()
                 expect(page.locator("#company-signin-notice")).to_contain_text("sent")
@@ -269,6 +270,22 @@ class CompanyBrowserTests(TestCase):
                 page.locator("#password-setup-form button").click()
                 expect(page.locator("#account-notice")).to_contain_text("Password saved")
                 expect(page.locator("#setup-password")).to_have_value("")
+                page.locator("#close-account").click()
+                # Only cited answers get the copy action; abstentions must not
+                # look like verified answers in the conversation.
+                page.evaluate("""() => {
+                    Object.defineProperty(navigator, 'clipboard', {configurable: true,
+                        value: {writeText: async value => { window.copiedAnswer = value; }}});
+                    answerMessage({answer: {status: 'answered', text: 'Grounded reply [E1]'},
+                        answer_sources: [{source_file: 'Test FAQ.pdf', passages: [{quote: 'Grounded reply',
+                            references: [{source_id: 'E1', version_id: 'test-version', page_start: 1}]}]}]});
+                    answerMessage({answer: {status: 'insufficient_evidence', text: 'Not enough evidence'},
+                        answer_sources: []});
+                }""")
+                expect(page.locator(".answer-actions")).to_have_count(1)
+                expect(page.locator(".answer-actions")).to_contain_text("1 cited passage")
+                page.get_by_role("button", name="Copy answer with source references").click()
+                self.assertEqual(page.evaluate("window.copiedAnswer"), "Grounded reply [E1]")
                 self.assertFalse(errors, errors)
             finally:
                 browser.close()

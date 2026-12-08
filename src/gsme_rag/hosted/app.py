@@ -51,6 +51,7 @@ from .sessions import browser_principal, create_browser_session, SESSION_SECONDS
 from .sessions import company_cookie, company_principal
 from .admin_boundary import admin_origin
 from .history import ChatHistory, source_keys
+from .public_cache import PublicAnswerCache, all_public_faq_sources
 from .streaming import answer_stream
 from .supabase import SupabaseAuth
 from .calendar_provider import GoogleCalendar, CalendarUnavailable
@@ -195,6 +196,7 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
     if store is None and providers is None:
         configure_console_logging(settings.data_dir)
     store = store or EvidenceStore(settings.database_url)
+    public_answer_cache = PublicAnswerCache(store, hosted.tenant)
     history = ChatHistory(store, hosted.tenant)
     auth = supabase_auth or SupabaseAuth()
     calendar_provider = calendar_provider or GoogleCalendar()
@@ -801,9 +803,15 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
                     **({"on_event":on_event} if on_event else {}))
             if cancelled():
                 raise AnswerCancelled()
+            # Public FAQ replies can be reused across instances; anything else
+            # remains owner-scoped in this process. Both paths recheck evidence.
+            public_faq = (providers is None and hosted.public_faq_guests
+                          and all_public_faq_sources(store, hosted.tenant, report))
             answer = generate_answer(question, report,
                 lambda part: scoped.is_source_current_approved(hosted.tenant, part["version_id"], part["chunk_id"]),
-                cache=answer_cache, cache_scope=(hosted.tenant, scoped.principal.subject or "public", document),
+                cache=public_answer_cache if public_faq else answer_cache,
+                cache_scope=(hosted.tenant, "public_faq", document) if public_faq else
+                    (hosted.tenant, scoped.principal.subject or "public", document),
                 **({"on_event":on_event, "cancelled":cancelled} if on_event else {})) if body.generate_answer else None
             if answer is not None and interpretation:
                 answer["question_interpretation"] = interpretation

@@ -274,7 +274,7 @@ def company_router(store, tenant, identity, provider, auth, rate, origin, guest_
         # Fixed, tenant-scoped reads keep the browser out of the SQL executor.
         queries = {
             "bookings": """SELECT id, title, starts_at, ends_at, state, requester_name,
-                requester_email, request_note, reviewed_by, created_at FROM calendar_bookings
+                requester_email, request_note, shared_context, reviewed_by, created_at FROM calendar_bookings
                 WHERE tenant_id=%s ORDER BY created_at DESC LIMIT %s""",
             "calendars": """SELECT id, name, timezone, active FROM booking_resources
                 WHERE tenant_id=%s ORDER BY name LIMIT %s""",

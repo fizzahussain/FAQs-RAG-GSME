@@ -9,8 +9,7 @@ from threading import RLock
 from concurrent.futures import ThreadPoolExecutor
 from unittest import TestCase, skipUnless
 from unittest.mock import Mock, MagicMock, patch
-from uuid import uuid4, UUID
-from urllib.parse import urlsplit
+from uuid import uuid4
 
 import httpx
 from fastapi import HTTPException
@@ -24,6 +23,7 @@ from gsme_rag.hosted.identity import InvalidIdentity
 from gsme_rag.hosted.roles import CompanyRoles
 from gsme_rag.hosted.supabase import SupabaseAuth
 from gsme_rag.storage.config import Settings
+from tests.integration_env import isolated_postgres
 
 
 class CalendarFixture:
@@ -265,7 +265,7 @@ class BookingUnitTests(LifecycleCases, TestCase):
 TEST_DB = os.getenv("GSME_TEST_DATABASE_URL", "")
 
 
-@skipUnless(urlsplit(TEST_DB).path.startswith("/gsme_rag_test"), "Requires an isolated gsme_rag_test PostgreSQL database")
+@skipUnless(isolated_postgres(TEST_DB), "Requires an isolated gsme_rag_test PostgreSQL database")
 class BookingPostgresTests(LifecycleCases, TestCase):
     def setUp(self):
         from gsme_rag.storage.postgres import EvidenceStore

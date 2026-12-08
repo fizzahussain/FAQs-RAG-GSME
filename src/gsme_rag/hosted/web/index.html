@@ -77,6 +77,7 @@
     <label>Calendar<select id="meeting-resource" required></select></label>
     <label>Meeting title<input id="meeting-title" maxlength="160" required placeholder="Tapeout planning discussion"></label>
     <label>What is this meeting about? (optional)<textarea id="meeting-request-note" maxlength="1200" rows="3" placeholder="Share a little context for the team."></textarea><small>Staff reviewing your request can see this note.</small></label>
+    <label><input id="meeting-share-context" type="checkbox"> Share recent questions from this chat and my previous meeting requests with staff</label><small>Only your questions and meeting titles/notes are included, not document text or AI answers. Review the exact snapshot before submitting.</small>
     <label>Start (your local timezone)<input id="meeting-start" type="datetime-local" required></label>
     <label>End (your local timezone)<input id="meeting-end" type="datetime-local" required></label>
     <p id="meeting-timezone"></p><button type="button" id="check-meeting">Check availability</button>

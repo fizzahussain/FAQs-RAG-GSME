@@ -42,6 +42,8 @@ class BookingProposal(TimeWindow):
     requester_email: str | None = Field(default=None, min_length=3, max_length=254,
                                         pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
     request_note: str | None = Field(default=None, max_length=1200)
+    share_prior_context: bool = False
+    context_chat_id: UUID | None = None
 
 
 class ResourceInput(BaseModel):
@@ -63,7 +65,7 @@ class ResourceInput(BaseModel):
 
 def public_booking(row):
     return {k: row[k] for k in ("id", "resource_id", "title", "starts_at", "ends_at", "state", "expires_at")} | {
-        "request_note": row.get("request_note")}
+        "request_note": row.get("request_note"), "shared_context": row.get("shared_context")}
 
 
 class BookingService:
@@ -89,6 +91,35 @@ class BookingService:
         db.execute("INSERT INTO company_action_audit(tenant_id,actor_subject,action,target_id) VALUES(%s,%s,%s,%s)",
                    (self.tenant, principal.subject, action, str(booking_id)))
         emit("booking.action", action=action, booking_id=str(booking_id))
+
+    def _shared_context(self, db, principal, body):
+        """Capture only requester questions and their own past meeting requests.
+
+        This is a consented snapshot for staff, not access to private documents,
+        AI answers, or another person's conversation history.
+        """
+        if not body.share_prior_context:
+            if body.context_chat_id:
+                raise HTTPException(422, "Choose to share context before attaching a chat")
+            return None
+        lines = []
+        if body.context_chat_id:
+            chat = db.execute("""SELECT id FROM hosted_chats WHERE id=%s AND tenant_id=%s
+                AND owner_subject=%s""", (body.context_chat_id, self.tenant, principal.subject)).fetchone()
+            if not chat:
+                raise HTTPException(404, "Chat not found in your workspace")
+            questions = db.execute("""SELECT question FROM hosted_chat_turns WHERE chat_id=%s
+                ORDER BY id DESC LIMIT 5""", (body.context_chat_id,)).fetchall()
+            lines.extend("Question: " + " ".join(row["question"].split())[:180]
+                         for row in reversed(questions) if row["question"].strip())
+        previous = db.execute("""SELECT title,request_note,state,starts_at FROM calendar_bookings
+            WHERE tenant_id=%s AND owner_subject=%s AND state<>'proposed'
+            ORDER BY created_at DESC LIMIT 3""", (self.tenant, principal.subject)).fetchall()
+        lines.extend("Earlier request: " + " ".join(row["title"].split())[:120] +
+                     " (" + str(row["state"]) + ", " + row["starts_at"].date().isoformat() + ")" +
+                     (" — " + " ".join(row["request_note"].split())[:180] if row.get("request_note") else "")
+                     for row in reversed(previous))
+        return "\n".join(lines)[:2000] or None
 
     def _reviewable(self, db, booking_id, principal):
         row = db.execute("SELECT * FROM calendar_bookings WHERE tenant_id=%s AND id=%s FOR UPDATE",
@@ -138,15 +169,16 @@ class BookingService:
                 if row["request_sha256"] != digest:
                     raise HTTPException(409, "This request key was already used for different meeting details")
                 return public_booking(row)
+            shared_context = self._shared_context(db, principal, body)
             booking_id = uuid4()
             row = db.execute("""INSERT INTO calendar_bookings(id,tenant_id,owner_subject,resource_id,title,starts_at,ends_at,
-                state,expires_at,idempotency_key,request_sha256,event_id,requester_name,requester_email,request_note)
-                VALUES(%s,%s,%s,%s,%s,%s,%s,'proposed',%s,%s,%s,%s,%s,%s,%s)
+                state,expires_at,idempotency_key,request_sha256,event_id,requester_name,requester_email,request_note,shared_context)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,'proposed',%s,%s,%s,%s,%s,%s,%s,%s)
                 ON CONFLICT(tenant_id,owner_subject,idempotency_key) DO NOTHING RETURNING *""",
                 (booking_id, self.tenant, principal.subject, body.resource_id, body.title,
                  body.starts_at, body.ends_at, self.clock()+timedelta(minutes=10), body.idempotency_key,
                  digest, "b" + booking_id.hex, body.requester_name, body.requester_email,
-                 body.request_note.strip() or None if body.request_note else None)).fetchone()
+                 body.request_note.strip() or None if body.request_note else None, shared_context)).fetchone()
             if not row:
                 raise HTTPException(409, "Request already submitted; retry with the same request key")
             self._audit(db, principal, "booking.proposed", booking_id)

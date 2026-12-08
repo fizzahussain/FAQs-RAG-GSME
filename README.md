@@ -2,6 +2,8 @@
 
 Local-first, source-grounded FAQ, manufacturing-document and tapeout-schedule assistant.
 
+For the current handover, read the [0.23.2 release handover](docs/RELEASE_HANDOVER_0.23.2.md) and the [step-by-step setup and verification guide](docs/SETUP_AND_VERIFICATION_0.23.2.md). These distinguish implemented code from operator setup and live acceptance still required.
+
 ## Company release priorities (0.20.0)
 
 The product combines source-cited FAQ/technical-document answers with exact tapeout records. Technical evidence retains source hashes, page attribution, version identity and review state. These are the focus rather than adding more frameworks or promising an answer without supporting evidence.
@@ -134,7 +136,7 @@ Use a reply's **Request details** and request ID to correlate server logs. Quota
 .\.venv\Scripts\python.exe -m pip check
 ```
 
-Database integration tests require `GSME_TEST_DATABASE_URL` pointing to a **separate database whose name starts with `gsme_rag_test`**, and `GSME_TEST_QDRANT_URL`. Original-source tests also require their documented fixture paths; skipped tests are not passes. Browser tools use isolated synthetic fixtures, not a real provider-quality benchmark.
+Database integration tests require `GSME_TEST_DATABASE_URL` pointing to a **separate database whose name starts with `gsme_rag_test`**, and `GSME_TEST_QDRANT_URL` pointing to a loopback Qdrant service. The test guards reject URL query strings so a production database cannot be enabled by a misleading parameter. Original-source tests also require their documented fixture paths; skipped tests are not passes. Browser tools use isolated synthetic fixtures, not a real provider-quality benchmark.
 
 Live evaluations need explicit source approval, a bounded request budget and available provider quota. Keep source-specific reports under ignored `validation/`; do not publish confidential extracts. Unit tests, live ranking metrics, source-coverage checks and human/agent answer judgments are different forms of evidence.
 
@@ -162,6 +164,15 @@ Before company rollout, verify HTTPS/identity, provider capacity, operational al
 Never commit real secrets, company originals, vectors or evaluation extracts. Do not delete `data/` or Docker volumes as repository cleanup. Keep personal demo/handover reports local.
 
 ## Company services and meetings (0.21.0)
+
+In 0.23.2, requesters can explicitly attach a bounded snapshot of their current
+chat questions and own earlier meeting requests to a booking for staff review.
+The exact snapshot appears before submission; no AI answer or private source
+text is copied. A short-lived PostgreSQL cache reuses answers across app
+processes only for currently published public FAQ evidence. Retrieval and
+reranking still run for each question, and source approval is rechecked.
+See [Company accounts and data](docs/ACCOUNT_AND_DATA.md) for the privacy rules,
+Supabase recheck setup, and read-only pgAdmin connection notes.
 
 Schedule search corrects clear Full/Shared/Both spelling errors such as `feuel`
 and displays its assumption. Query-only spelling also accepts an unambiguous
@@ -517,7 +528,7 @@ perform a live Google booking, or guarantee 100% answer accuracy.
 
 Run ordinary synthetic tests without loading the production `.env` into the test
 process. For opt-in isolated PostgreSQL/Qdrant tests, use a database named
-`gsme_rag_test...`, a test Qdrant endpoint, and set
+`gsme_rag_test...`, a local loopback Qdrant endpoint, and set
 `GSME_MUSE_SYNC_ENABLED=no` so hosted API fixtures do not call the live website.
 Live website checks use `MuseWebsite.fetch()` separately and never publish by
 themselves.

@@ -5,7 +5,6 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from gsme_rag.storage.config import Settings
 from gsme_rag.storage.providers import FakeEmbeddings, CohereEmbeddings
 from gsme_rag.storage.providers import ProviderOperationError
 from gsme_rag.storage.files import checksum

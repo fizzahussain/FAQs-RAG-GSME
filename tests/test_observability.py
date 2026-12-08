@@ -1,7 +1,6 @@
 """Diagnostics identify the failing stage without recording source text or secrets."""
 
 import json
-import logging
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,7 +11,7 @@ from uuid import UUID
 from fastapi.testclient import TestClient
 
 from gsme_rag.observability import LOGGER, REQUEST_ID, configure_console_logging, emit, operation
-from gsme_rag.retrieval.reranking import CohereReranker, missing_rerank_settings
+from gsme_rag.retrieval.reranking import missing_rerank_settings
 from gsme_rag.storage.admin import create_admin_app
 from gsme_rag.storage.config import Settings
 

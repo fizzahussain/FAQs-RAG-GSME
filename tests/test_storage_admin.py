@@ -13,12 +13,13 @@ from gsme_rag.api.app import app as public_app
 from gsme_rag.storage.admin import create_admin_app
 from gsme_rag.storage.config import Settings
 from gsme_rag.storage.postgres import EvidenceStore
+from tests.integration_env import isolated_services
 
 
 TOKEN = "local-test-secret-at-least-20-characters"
 DB = os.getenv("GSME_TEST_DATABASE_URL", "")
 QDRANT = os.getenv("GSME_TEST_QDRANT_URL", "")
-ENABLED = bool(DB and QDRANT and "/gsme_rag_test" in DB)
+ENABLED = isolated_services(DB, QDRANT)
 
 
 class AdminBoundaryTests(TestCase):

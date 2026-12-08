@@ -23,6 +23,13 @@ Open the separate admin portal and choose **Database records**. Select meeting r
 
 For full SQL access, connect a PostgreSQL client from your own computer using the **External Database URL** in the Render database's **Connect** menu. Keep that URL private. In `psql`, these read-only queries show the main tables:
 
+In pgAdmin, register a server using the hostname, port, database name, username
+and password parsed from that **external** URL. Set SSL mode to `require` when
+the connection details require TLS. Do not put the whole URL in the hostname
+field. Render's internal database address normally works only inside Render.
+Start with read-only queries; do not run cleanup or schema changes against the
+production database from pgAdmin. Supabase Auth users are not in these tables.
+
 ```sql
 SELECT id, title, state, starts_at, requester_email, created_at
 FROM calendar_bookings ORDER BY created_at DESC LIMIT 20;
@@ -34,3 +41,22 @@ SELECT name, timezone, active FROM booking_resources ORDER BY name;
 ```
 
 The meeting table is `calendar_bookings`. There is no `booking_requests` table in this schema. Use a dedicated PostgreSQL account with `SELECT` privileges if several staff need direct SQL access; the Render application database URL may have broader write privileges.
+
+## Meeting context and public-answer cache
+
+A meeting requester may explicitly share a bounded snapshot with staff: up to
+five questions from their currently selected, owner-checked chat and up to three
+of their earlier meeting request titles and notes. The proposal displays the
+exact text before submission. AI answers and private document excerpts are not
+copied. Staff see this consented snapshot, not the full chat. Without the
+checkbox, no history is attached. Guests can share earlier requests from the
+same booking session but cannot attach an unrelated chat.
+
+A two-minute PostgreSQL cache shares repeated answers across app processes
+**only when every retrieved passage is a currently published, approved FAQ**.
+The cache key includes the question, evidence fingerprint, model and retrieval
+settings. Source approval and access are checked again before reuse. Private,
+mixed-source and schedule answers stay out of this shared cache. The existing
+in-process owner-scoped cache still handles private repeat answers. Caching
+does not replace retrieval/reranking or prove that an answer is correct.
+Migration 021 creates the cache table and meeting-context column.
