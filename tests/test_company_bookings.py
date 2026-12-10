@@ -383,6 +383,38 @@ class CompanySecurityTests(TestCase):
             with self.assertRaises(CalendarUnavailable):
                 provider.busy("cal", datetime.now(timezone.utc), datetime.now(timezone.utc)+timedelta(hours=1))
 
+    def test_google_service_account_is_cached_and_uses_calendar_scopes(self):
+        provider = GoogleCalendar()
+        provider.service_account_file = "/etc/secrets/gsme-calendar-service-account.json"
+        credentials = Mock()
+        credentials.token = "synthetic-service-account-access"
+        credentials.expiry = datetime.now(timezone.utc) + timedelta(hours=1)
+        with patch(
+            "gsme_rag.hosted.calendar_provider.service_account.Credentials.from_service_account_file",
+            return_value=credentials,
+        ) as load_credentials, patch("gsme_rag.hosted.calendar_provider.Request") as request_factory:
+            self.assertEqual(provider.auth_mode, "service_account")
+            self.assertTrue(provider.enabled)
+            self.assertEqual(provider._access_token(), "synthetic-service-account-access")
+            self.assertEqual(provider._access_token(), "synthetic-service-account-access")
+            load_credentials.assert_called_once_with(
+                "/etc/secrets/gsme-calendar-service-account.json",
+                scopes=GoogleCalendar.SERVICE_ACCOUNT_SCOPES,
+            )
+            credentials.refresh.assert_called_once_with(request_factory.return_value)
+
+    def test_google_service_account_failure_fails_closed_without_oauth_fallback(self):
+        provider = GoogleCalendar()
+        provider.service_account_file = "/missing/service-account.json"
+        provider.client_id, provider.client_secret, provider.refresh_token = "client", "secret", "refresh"
+        with patch(
+            "gsme_rag.hosted.calendar_provider.service_account.Credentials.from_service_account_file",
+            side_effect=OSError("synthetic missing file"),
+        ), patch("httpx.Client") as oauth_client:
+            with self.assertRaises(CalendarUnavailable):
+                provider._access_token()
+            oauth_client.assert_not_called()
+
     def test_google_refresh_is_cached_and_invalid_credentials_fail_closed(self):
         provider = GoogleCalendar()
         provider.client_id, provider.client_secret, provider.refresh_token = "client", "secret", "refresh"
