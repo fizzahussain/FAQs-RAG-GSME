@@ -117,13 +117,14 @@ class SupabaseAuth:
             raise InvalidIdentity("Company account is no longer active")
 
     def send_link(self, email, redirect, challenge):
-        # Users are invited in Supabase first; public self-registration is off.
+        # Supabase creates an account for a new address; access still requires
+        # this email-verification callback and a server-owned application role.
         try:
             self._request("POST", "otp?" + urlencode({"redirect_to": redirect}),
-                          body={"email": email, "create_user": False,
+                          body={"email": email, "create_user": True,
                                 "code_challenge": challenge, "code_challenge_method": "s256"})
         except InvalidIdentity:
-            # Keep the public response identical for invited/unknown addresses.
+            # Keep the public response identical for addresses Auth cannot use.
             return
 
     def exchange(self, code, verifier):

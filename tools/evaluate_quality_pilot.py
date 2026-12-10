@@ -7,7 +7,6 @@ The request ledger is written BEFORE sending, including unsuccessful attempts.
 
 from argparse import ArgumentParser
 from contextlib import ExitStack
-from hashlib import sha256
 import json
 import os
 from pathlib import Path

@@ -21,6 +21,7 @@ from gsme_rag.storage.pipeline import process_ingestion, process_index
 from gsme_rag.storage.postgres import EvidenceStore
 from gsme_rag.storage.providers import FakeEmbeddings, ProviderOperationError, ProviderConfigurationError
 from gsme_rag.storage.vectors import QdrantEvidence
+from tests.integration_env import isolated_services
 
 
 class ConversationContextTests(TestCase):
@@ -339,8 +340,7 @@ class HostedResourceTests(TestCase):
 
 DB, QDRANT = os.getenv("GSME_TEST_DATABASE_URL", ""), os.getenv("GSME_TEST_QDRANT_URL", "")
 
-
-@skipUnless(DB and QDRANT and "/gsme_rag_test" in DB, "Requires isolated PostgreSQL/Qdrant")
+@skipUnless(isolated_services(DB, QDRANT), "Requires isolated PostgreSQL/local Qdrant")
 class HostedIsolationTests(TestCase):
     def test_quota_recovery_json_and_stream_keep_public_scope_and_skip_cohere(self):
         import json

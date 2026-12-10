@@ -7,7 +7,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
-from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -19,6 +18,7 @@ from gsme_rag.retrieval.spelling import correct_query
 from gsme_rag.schedules.muse import normalize_snapshot, ScheduleSourceUnavailable, write_evidence
 from gsme_rag.schedules.sync import MuseScheduleSync
 from gsme_rag.schedules.transport import signature, verify
+from tests.integration_env import isolated_postgres
 
 
 def payload(kind="full", extra=None):
@@ -238,11 +238,10 @@ class MuseFidelityTests(TestCase):
 DB = os.getenv("GSME_TEST_DATABASE_URL","")
 
 
-@skipUnless(urlsplit(DB).path.startswith("/gsme_rag_test"),"Requires isolated gsme_rag_test PostgreSQL")
+@skipUnless(isolated_postgres(DB),"Requires isolated gsme_rag_test PostgreSQL")
 class MusePostgresTests(TestCase):
     def test_atomic_replacement_noop_history_and_failed_refresh_preserve_authority(self):
         from gsme_rag.storage.postgres import EvidenceStore
-        from gsme_rag.retrieval.schedules import ScheduleQuery
         store = EvidenceStore(DB); store.migrate()
         tenant = "muse-test-"+uuid4().hex
         website = Mock()

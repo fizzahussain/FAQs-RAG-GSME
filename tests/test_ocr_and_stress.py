@@ -2,7 +2,6 @@
 from io import BytesIO
 from pathlib import Path
 import os
-import shutil
 import tempfile
 import unittest
 from unittest.mock import patch

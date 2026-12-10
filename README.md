@@ -2,6 +2,8 @@
 
 Local-first, source-grounded FAQ, manufacturing-document and tapeout-schedule assistant.
 
+For the current handover, read the [0.23.2 release handover](docs/RELEASE_HANDOVER_0.23.2.md) and the [step-by-step setup and verification guide](docs/SETUP_AND_VERIFICATION_0.23.2.md). These distinguish implemented code from operator setup and live acceptance still required.
+
 ## Company release priorities (0.20.0)
 
 The product combines source-cited FAQ/technical-document answers with exact tapeout records. Technical evidence retains source hashes, page attribution, version identity and review state. These are the focus rather than adding more frameworks or promising an answer without supporting evidence.
@@ -134,7 +136,7 @@ Use a reply's **Request details** and request ID to correlate server logs. Quota
 .\.venv\Scripts\python.exe -m pip check
 ```
 
-Database integration tests require `GSME_TEST_DATABASE_URL` pointing to a **separate database whose name starts with `gsme_rag_test`**, and `GSME_TEST_QDRANT_URL`. Original-source tests also require their documented fixture paths; skipped tests are not passes. Browser tools use isolated synthetic fixtures, not a real provider-quality benchmark.
+Database integration tests require `GSME_TEST_DATABASE_URL` pointing to a **separate database whose name starts with `gsme_rag_test`**, and `GSME_TEST_QDRANT_URL` pointing to a loopback Qdrant service. The test guards reject URL query strings so a production database cannot be enabled by a misleading parameter. Original-source tests also require their documented fixture paths; skipped tests are not passes. Browser tools use isolated synthetic fixtures, not a real provider-quality benchmark.
 
 Live evaluations need explicit source approval, a bounded request budget and available provider quota. Keep source-specific reports under ignored `validation/`; do not publish confidential extracts. Unit tests, live ranking metrics, source-coverage checks and human/agent answer judgments are different forms of evidence.
 
@@ -162,6 +164,15 @@ Before company rollout, verify HTTPS/identity, provider capacity, operational al
 Never commit real secrets, company originals, vectors or evaluation extracts. Do not delete `data/` or Docker volumes as repository cleanup. Keep personal demo/handover reports local.
 
 ## Company services and meetings (0.21.0)
+
+In 0.23.2, requesters can explicitly attach a bounded snapshot of their current
+chat questions and own earlier meeting requests to a booking for staff review.
+The exact snapshot appears before submission; no AI answer or private source
+text is copied. A short-lived PostgreSQL cache reuses answers across app
+processes only for currently published public FAQ evidence. Retrieval and
+reranking still run for each question, and source approval is rechecked.
+See [Company accounts and data](docs/ACCOUNT_AND_DATA.md) for the privacy rules,
+Supabase recheck setup, and read-only pgAdmin connection notes.
 
 Schedule search corrects clear Full/Shared/Both spelling errors such as `feuel`
 and displays its assumption. Query-only spelling also accepts an unambiguous
@@ -222,13 +233,14 @@ shows locally recorded status; it is not a background sync of external edits.
 Roles are server-owned and checked on each signed-in request. `viewer` can search
 and check availability; `member` can also upload/manage their own documents and
 request/cancel their own meetings; `admin` can additionally approve/deny other
-users' meeting requests, configure calendars and assign roles. `disabled` revokes signed-in access immediately. Public FAQs remain
-public when guest access is enabled. Administrators do not acquire access to
-other users' private sources or chats. Assign explicit roles in Meetings → Company
-administration or `/api/access/members`; bootstrap administrators using exact
-verified subjects in `GSME_COMPANY_ADMIN_SUBJECTS`. `/api/access/me` reports your
-subject. Self-demotion is blocked so another administrator must perform it. The
-existing token-protected operator console remains a separate operational gate.
+users' meeting requests, configure calendars and assign roles. `disabled` revokes
+signed-in access immediately. Public FAQs remain public when guest access is
+enabled. Administrators do not acquire access to other users' private sources or
+chats. Verified self-signups are regular members. Bootstrap the designated owner
+with the exact Supabase UID in `GSME_COMPANY_ADMIN_SUBJECTS`; only that owner can
+grant additional admin roles. Email domains never grant admin. `/api/access/me`
+reports the current subject and whether it may grant Admin. Self-demotion remains
+blocked. The operator console has a separate operational gate.
 
 ### Supabase on Render
 
@@ -248,9 +260,10 @@ does not transfer documents, vectors or files. Qdrant and the Render artifact
 disk continue to serve their existing roles.
 
 For Supabase sign-in, keep the existing `GSME_SUPABASE_URL` and
-`GSME_SUPABASE_PUBLISHABLE_KEY`. Keep Supabase's default magic-link email template;
-no SMTP or template change is required by the application flow. Disable public
-signup in Authentication settings. In Authentication > URL Configuration set:
+`GSME_SUPABASE_PUBLISHABLE_KEY`. Enable public email sign-up and email confirmation
+in Supabase Authentication. The app accepts any verified email; an email domain
+does not grant admin access. Configure custom SMTP for email delivery to arbitrary
+personal and company addresses. In Authentication > URL Configuration set:
 
 - Site URL: `https://gsme-muse.onrender.com/`
 - Redirect URLs: `https://gsme-muse.onrender.com/api/auth/callback` (exact match).
@@ -258,26 +271,28 @@ signup in Authentication settings. In Authentication > URL Configuration set:
   that exact origin in local `GSME_HOSTED_ORIGIN`. Request and open the link using
   the same browser, browser profile and application origin.
 
-Invite the company email in Supabase Auth. Before the first sign-in, copy its
-**User UID** from Authentication > Users and set
-`GSME_COMPANY_ADMIN_SUBJECTS=supabase:<that-UUID>` on Render and locally. Preserve
-any existing comma-separated administrator subjects. Restart the app after an
-environment change. Subsequent users need an explicit `viewer`, `member` or
-`admin` entry assigned by an administrator in Meetings > Company administration.
-An explicit `disabled` entry overrides bootstrap admins. Unknown Supabase
-subjects receive no company access, including through bearer-token requests.
-Google Workspace's existing domain-verified default member behavior is retained.
+Before the first sign-in, create the designated initial administrator in Supabase
+Auth, copy that account's **User UID** from Authentication > Users, and set
+`GSME_COMPANY_ADMIN_SUBJECTS=supabase:<that-UUID>` on Render and locally. Anyone
+else can register by verifying their email link and is provisioned as an ordinary
+`member`. Only an existing administrator can assign `admin` in Meetings > Company
+administration. A GSME address does not gain extra privileges from its domain.
+Admins can change any verified account to `viewer`, `member`, `admin` or `disabled`;
+an explicit `disabled` entry revokes app access and overrides bootstrap access.
 
 The browser submits its email to `POST /api/auth/link` (`/api/auth/code` remains
-an alias). The backend sends `/auth/v1/otp` with `create_user=false`, an S256 PKCE
-challenge and the fixed server-configured redirect URL. A short-lived, HttpOnly,
+an alias). The backend sends `/auth/v1/otp` with `create_user=true`, an S256 PKCE
+challenge and the fixed server-configured redirect URL. Supabase creates a new
+account as needed, but the app grants a session only after verifying the email.
+The callback provisions the standard member role unless an existing role or the
+exact bootstrap administrator UID applies. A short-lived, HttpOnly,
 SameSite=Lax cookie holds the random verifier. Supabase's email link verifies at
 its own `GET /auth/v1/verify` endpoint, then redirects to the app callback with a
 single-use authorization code. The backend exchanges the code plus verifier at
 `/auth/v1/token?grant_type=pkce`, verifies the returned access token through
 Supabase `/auth/v1/user`, constructs `Principal("supabase:" + verified_user_id)`,
 and checks the server-owned company role. Browser email and user metadata never
-grant access. The numeric-code `/api/auth/verify` flow has been retired.
+grant admin access. The numeric-code `/api/auth/verify` flow has been retired.
 
 The app then issues a random, HttpOnly session cookie (Secure and host-only on
 HTTPS) with a fixed seven-day lifetime. Only its SHA-256 digest, tenant, verified
@@ -390,8 +405,7 @@ changes and mocked tests do not establish that production sign-in works.
 
 The 2026-12-04 read-only production probe returned HTTP 200 with PostgreSQL,
 Qdrant and files healthy. Supabase's public settings endpoint reported email
-login enabled and `disable_signup=false`; disable signup manually in its dashboard.
-The probe sent no email and created no event. Dedicated calendar identity,
+login enabled and `disable_signup=false`. The probe sent no email and created no event. Dedicated calendar identity,
 Render credential parity, deployment, real email sign-in and real event creation
 remain rollout checks. The local test suite uses mocked provider responses;
 real PostgreSQL tests require an isolated test database and are skipped otherwise.
@@ -517,7 +531,7 @@ perform a live Google booking, or guarantee 100% answer accuracy.
 
 Run ordinary synthetic tests without loading the production `.env` into the test
 process. For opt-in isolated PostgreSQL/Qdrant tests, use a database named
-`gsme_rag_test...`, a test Qdrant endpoint, and set
+`gsme_rag_test...`, a local loopback Qdrant endpoint, and set
 `GSME_MUSE_SYNC_ENABLED=no` so hosted API fixtures do not call the live website.
 Live website checks use `MuseWebsite.fetch()` separately and never publish by
 themselves.
@@ -585,17 +599,16 @@ replaced by an unreachable Ollama error. Check the hosted provider using the
 reported request ID; disabling fallback does not replenish provider quota.
 Local development retains optional Ollama recovery.
 
-To grant another user app admin access, create/invite their Supabase Auth user,
-then an existing admin opens **Meetings > Company administration > Member access**
-and assigns `supabase:<their-Auth-UUID>` the `admin` role. Bootstrap the first admin
-with `GSME_COMPANY_ADMIN_SUBJECTS`; multiple comma-separated subjects are allowed.
-That is application access, separate from Supabase organization dashboard roles.
-Supabase's default two-emails/hour restriction limits delivery, not the number of
-accounts. Admin user creation can avoid sending an invitation, but this app's
-current magic-link sign-in still sends an email per login. Supporting many staff
-without SMTP calls for an additional login method, such as Supabase Google OAuth
-or password sign-in; neither was enabled by these changes. Google sign-in uses a
-separate Web OAuth client, retaining the existing Calendar Desktop client.
+Anyone can register with a verified email; new accounts receive `member` access.
+The designated owner is configured by exact Auth UID in
+`GSME_COMPANY_ADMIN_SUBJECTS` and is the only role allowed to grant additional
+`admin` roles. Other admins can manage ordinary roles but cannot promote another
+admin. This app role is separate from Supabase organization dashboard roles.
+Configure custom SMTP for reliable signup and sign-in email delivery beyond
+Supabase's limited built-in sender. A user can set a password after verifying an
+email link, then sign in without requesting a link every time. Optional Google
+sign-in remains a separate, domain-restricted integration and is not required for
+email registration.
 
 ### Hosted Gemini answer fallback
 
@@ -633,7 +646,7 @@ from the customer booking form. No new Render service, database or disk is neede
 
 Sign in on the chat page, then select Admin portal. Bootstrap administrators still
 use exact subjects in `GSME_COMPANY_ADMIN_SUBJECTS`; an existing administrator can
-assign other invited accounts through Team access using a Supabase User UID.
+assign other registered accounts through Team access using a Supabase User UID.
 An empty explicit-member list does not remove bootstrap admin access. An admin
 cannot change their own access or approve their own meeting requests.
 

@@ -297,7 +297,6 @@ class HostedStreamTests(TestCase):
 
     def test_real_http_disconnect_does_not_save_a_partial_turn(self):
         # Use the actual chat wrapper and transport; mock only source/model I/O.
-        from gsme_rag.hosted.app import HostedSettings
         stopped=Event();history=Mock()
         def waiting_answer(*args,**kwargs):
             kwargs['on_event']({'type':'claim','index':0,'text':'Synthetic checked claim.','source_refs':[]})

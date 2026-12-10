@@ -107,6 +107,7 @@ function resizeComposer() {
 $("question").addEventListener("input", resizeComposer);
 function resetConversation() {
   resetScheduleSearch();
+  $("meeting-share-context").checked = false;
   chatNavigationEpoch++;
   activeChat = null;
   $("chat-title").textContent = "New chat";
@@ -312,6 +313,31 @@ function answerMessage(result) {
     cursor = match.index + match[0].length;
   }
   text.append(document.createTextNode(answer.slice(cursor)));
+  if (result.answer?.status === "answered") {
+    const actions = document.createElement("div"), copy = document.createElement("button");
+    actions.className = "answer-actions";
+    copy.type = "button";
+    copy.textContent = "Copy answer";
+    copy.setAttribute("aria-label", "Copy answer with source references");
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(answer);
+        copy.textContent = "Copied";
+        setTimeout(() => { if (copy.isConnected) copy.textContent = "Copy answer"; }, 2000);
+      } catch {
+        copy.textContent = "Copy unavailable";
+        setTimeout(() => { if (copy.isConnected) copy.textContent = "Copy answer"; }, 2000);
+      }
+    };
+    actions.append(copy);
+    if (groups.length) {
+      const count = document.createElement("span");
+      const passages = groups.reduce((total, group) => total + group.passages.length, 0);
+      count.textContent = `${passages} cited ${passages === 1 ? "passage" : "passages"}`;
+      actions.append(count);
+    }
+    box.append(actions);
+  }
   if (result.request_id) {
     const diagnostics = document.createElement("details"), title = document.createElement("summary"), p = document.createElement("p");
     diagnostics.className = "request-details"; title.textContent = "Request details";
@@ -852,7 +878,9 @@ function meetingBody() {
   if (!$("meeting-form").reportValidity()) throw new Error("Complete the meeting details.");
   const body = {resource_id: $("meeting-resource").value, title: $("meeting-title").value.trim(),
     request_note: $("meeting-request-note").value.trim() || null,
+    share_prior_context: $("meeting-share-context").checked,
     starts_at: new Date($("meeting-start").value).toISOString(), ends_at: new Date($("meeting-end").value).toISOString()};
+  if (body.share_prior_context && activeChat) body.context_chat_id = activeChat;
   if (!credential && !companySignedIn) {
     body.requester_name = $("booking-contact-name").value.trim();
     body.requester_email = $("booking-contact-email").value.trim();
@@ -864,12 +892,14 @@ function showMeetingProposal(b) {
   pendingMeeting = b;
   $("meeting-title").value = b.title;
   $("meeting-request-note").value = b.request_note || "";
+  $("meeting-share-context").checked = Boolean(b.shared_context);
   $("meeting-resource").value = b.resource_id;
   for (const [id, value] of [["meeting-start",b.starts_at],["meeting-end",b.ends_at]]) {
     const date = new Date(value);
     $(id).value = new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);
   }
-  $("meeting-summary").textContent = `Submit ${b.title} from ${new Date(b.starts_at).toLocaleString()} to ${new Date(b.ends_at).toLocaleString()} for staff approval? This does not reserve the time. Submit within 10 minutes; submitted requests stay in your request list.`;
+  $("meeting-summary").textContent = `Submit ${b.title} from ${new Date(b.starts_at).toLocaleString()} to ${new Date(b.ends_at).toLocaleString()} for staff approval? This does not reserve the time. Submit within 10 minutes; submitted requests stay in your request list.` +
+    (b.shared_context ? `\n\nContext shared with staff:\n${b.shared_context}` : "");
   $("meeting-proposal").hidden = false;
 }
 

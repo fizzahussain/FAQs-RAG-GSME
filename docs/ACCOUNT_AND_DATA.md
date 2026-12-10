@@ -4,16 +4,17 @@ The deployed app uses two databases for different jobs:
 
 | System | What it stores | Where to look |
 | --- | --- | --- |
-| Supabase Auth | Invited users, confirmed email addresses, and password hashes | Supabase Dashboard → Authentication → Users |
+| Supabase Auth | Self-registered users, confirmed email addresses, and password hashes | Supabase Dashboard → Authentication → Users |
 | Render PostgreSQL | Meeting requests (`calendar_bookings`), booking calendars, company roles, documents, audit history, and hashed app sessions | Admin portal → Database records, or a PostgreSQL client |
 
 The Supabase project's public table editor can appear empty even when Auth users exist: Auth manages its own `auth` schema. Passwords are hashed by Supabase; the app never stores an email/password table or a plaintext password. The backend sends each password sign-in to Supabase Auth and checks the returned user. The browser then receives a seven-day, HTTP-only application cookie whose hash is stored in Render PostgreSQL.
 
 ## Set up a staff account
 
-1. In Supabase Dashboard, open **Authentication → Users** and invite the person's real email address. Confirm that `GSME_SUPABASE_URL` and `GSME_SUPABASE_PUBLISHABLE_KEY` on the Render core point to this same project.
-2. Have the person use the link once in the same browser. In **Account & password**, set a password. They can use the prominent email/password form on later visits.
-3. In the admin portal, open **Team access** and enter their Supabase User UID. Give them `member`, `viewer`, or `admin` access as appropriate. A new Auth account alone has no company access.
+1. In Supabase Dashboard, enable public email sign-up and email confirmation. Confirm that `GSME_SUPABASE_URL` and `GSME_SUPABASE_PUBLISHABLE_KEY` on the Render core point to this same project. Configure custom SMTP for reliable delivery to personal and company addresses.
+2. Anyone can enter an email in the app and create an account by verifying the link in that same browser. Verified new accounts are provisioned as ordinary `member` users, who can use member features and manage their own uploads. A GSME email does not grant additional access.
+3. Set the designated first administrator with `GSME_COMPANY_ADMIN_SUBJECTS=supabase:<verified-Auth-UUID>` on the core. That owner can grant Admin to other accounts. Other admins can manage users' ordinary roles, but cannot promote another admin. Email domains never grant Admin. Setting a role to `disabled` revokes app access.
+4. In **Account & password**, a user can set a password after following a fresh verified email link. Passwords are stored only by Supabase Auth.
 
 For an existing app session to be rechecked against the current Supabase user record every five minutes, add `GSME_SUPABASE_SERVICE_ROLE_KEY` to the **core service's** private Render environment. Obtain it from the same Supabase project. Keep this key only on the core service; it grants broad Auth administration rights. Rechecks deny removed, unconfirmed, anonymous, or banned users. A temporary Supabase outage blocks protected requests until the check succeeds. If this key is absent, sign-ins are still verified by Supabase, but later requests use the Render session record and the company role check.
 
@@ -22,6 +23,13 @@ For an existing app session to be rechecked against the current Supabase user re
 Open the separate admin portal and choose **Database records**. Select meeting requests, calendars, team roles, or admin activity. This view accepts no SQL text and returns at most 50 recent records for your company. Only a signed-in company administrator can open it.
 
 For full SQL access, connect a PostgreSQL client from your own computer using the **External Database URL** in the Render database's **Connect** menu. Keep that URL private. In `psql`, these read-only queries show the main tables:
+
+In pgAdmin, register a server using the hostname, port, database name, username
+and password parsed from that **external** URL. Set SSL mode to `require` when
+the connection details require TLS. Do not put the whole URL in the hostname
+field. Render's internal database address normally works only inside Render.
+Start with read-only queries; do not run cleanup or schema changes against the
+production database from pgAdmin. Supabase Auth users are not in these tables.
 
 ```sql
 SELECT id, title, state, starts_at, requester_email, created_at
@@ -34,3 +42,22 @@ SELECT name, timezone, active FROM booking_resources ORDER BY name;
 ```
 
 The meeting table is `calendar_bookings`. There is no `booking_requests` table in this schema. Use a dedicated PostgreSQL account with `SELECT` privileges if several staff need direct SQL access; the Render application database URL may have broader write privileges.
+
+## Meeting context and public-answer cache
+
+A meeting requester may explicitly share a bounded snapshot with staff: up to
+five questions from their currently selected, owner-checked chat and up to three
+of their earlier meeting request titles and notes. The proposal displays the
+exact text before submission. AI answers and private document excerpts are not
+copied. Staff see this consented snapshot, not the full chat. Without the
+checkbox, no history is attached. Guests can share earlier requests from the
+same booking session but cannot attach an unrelated chat.
+
+A two-minute PostgreSQL cache shares repeated answers across app processes
+**only when every retrieved passage is a currently published, approved FAQ**.
+The cache key includes the question, evidence fingerprint, model and retrieval
+settings. Source approval and access are checked again before reuse. Private,
+mixed-source and schedule answers stay out of this shared cache. The existing
+in-process owner-scoped cache still handles private repeat answers. Caching
+does not replace retrieval/reranking or prove that an answer is correct.
+Migration 021 creates the cache table and meeting-context column.

@@ -16,6 +16,7 @@ from gsme_rag.storage.acceptance import clean_text_eligible, CLEAN_TEXT_POLICY
 from gsme_rag.storage.admin import create_admin_app
 from gsme_rag.storage.config import Settings
 from gsme_rag.storage.postgres import EvidenceStore, _chunk_warning_codes, _page_warning_codes
+from tests.integration_env import isolated_services
 
 
 class AutomaticAcceptanceTests(TestCase):
@@ -97,7 +98,7 @@ DB = os.getenv("GSME_TEST_DATABASE_URL", "")
 QDRANT = os.getenv("GSME_TEST_QDRANT_URL", "")
 
 
-@skipUnless(DB and QDRANT and "/gsme_rag_test" in DB, "Requires isolated PostgreSQL and Qdrant")
+@skipUnless(isolated_services(DB, QDRANT), "Requires isolated PostgreSQL and local Qdrant")
 class AutomaticIngestionIntegrationTests(TestCase):
     @staticmethod
     def _cleanup_vectors(collection):

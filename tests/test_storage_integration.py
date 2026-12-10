@@ -16,10 +16,11 @@ from gsme_rag.storage.postgres import EvidenceStore
 from gsme_rag.storage.providers import FakeEmbeddings
 from gsme_rag.storage.vectors import QdrantEvidence
 from gsme_rag.storage.pipeline import process_ingestion, process_index, search_evidence, reconcile
+from tests.integration_env import isolated_services
 
 DB = os.getenv("GSME_TEST_DATABASE_URL", "")
 QDRANT = os.getenv("GSME_TEST_QDRANT_URL", "")
-ENABLED = bool(DB and QDRANT and "/gsme_rag_test" in DB)
+ENABLED = isolated_services(DB, QDRANT)
 
 
 @skipUnless(ENABLED, "Requires real isolated PostgreSQL and Qdrant services")

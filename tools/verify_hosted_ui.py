@@ -52,7 +52,11 @@ def verify_guest(browser, origin, output, fixture, errors, unexpected):
         except AssertionError:
             raise AssertionError({"notice": item.locator("#notice").inner_text(),
                                   "browser_errors": errors, "unexpected_network": unexpected}) from None
-        expect(item.locator("#signin")).to_be_hidden()
+        private_signin = item.request.get(origin + "/api/config").json()["private_uploads_enabled"]
+        if private_signin:
+            expect(item.locator("#signin")).to_be_visible()
+        else:
+            expect(item.locator("#signin")).to_be_hidden()
     source = Path(fixture.temp.name) / "browser-upload.docx"
     doc = Document()
     doc.add_heading("What is the synthetic upload label?", 2)
@@ -383,8 +387,13 @@ def main():
     listener.bind(("127.0.0.1", 0))
     port = listener.getsockname()[1]
     origin = f"http://127.0.0.1:{port}"
-    hosted = replace(fixture.hosted, origin=origin, google_client_id="synthetic.apps.googleusercontent.com",
-                     workspace_domains=("company.example",), guest_uploads=args.guest)
+    hosted = replace(
+    fixture.hosted,
+    origin=origin,
+    google_client_id="" if args.guest else "synthetic.apps.googleusercontent.com",
+    workspace_domains=() if args.guest else ("company.example",),
+    guest_uploads=args.guest,
+    )
     if args.guest:
         # Test-only objects exercise the real answer validator with a mocked
         # Command response. This does not certify real model answer quality.

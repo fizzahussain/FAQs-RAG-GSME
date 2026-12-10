@@ -4,6 +4,7 @@ from copy import deepcopy
 from unittest import TestCase, skipUnless
 from gsme_rag.hosted.history import safe_history_response
 from tests import test_hosted as hosted_fixture
+from tests.integration_env import isolated_services
 
 
 class HistorySafetyTests(TestCase):
@@ -23,7 +24,7 @@ class HistorySafetyTests(TestCase):
         self.assertNotIn("CANARY", str(safe))
 
 
-@skipUnless(hosted_fixture.DB and hosted_fixture.QDRANT and "/gsme_rag_test" in hosted_fixture.DB,
+@skipUnless(isolated_services(hosted_fixture.DB, hosted_fixture.QDRANT),
             "Requires isolated PostgreSQL/Qdrant")
 class ChatHistoryIntegrationTests(TestCase):
     # Reuse setup helpers without rerunning the unrelated hosted test cases.

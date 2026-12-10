@@ -9,8 +9,7 @@ from threading import RLock
 from concurrent.futures import ThreadPoolExecutor
 from unittest import TestCase, skipUnless
 from unittest.mock import Mock, MagicMock, patch
-from uuid import uuid4, UUID
-from urllib.parse import urlsplit
+from uuid import uuid4
 
 import httpx
 from fastapi import HTTPException
@@ -24,6 +23,7 @@ from gsme_rag.hosted.identity import InvalidIdentity
 from gsme_rag.hosted.roles import CompanyRoles
 from gsme_rag.hosted.supabase import SupabaseAuth
 from gsme_rag.storage.config import Settings
+from tests.integration_env import isolated_postgres
 
 
 class CalendarFixture:
@@ -265,7 +265,7 @@ class BookingUnitTests(LifecycleCases, TestCase):
 TEST_DB = os.getenv("GSME_TEST_DATABASE_URL", "")
 
 
-@skipUnless(urlsplit(TEST_DB).path.startswith("/gsme_rag_test"), "Requires an isolated gsme_rag_test PostgreSQL database")
+@skipUnless(isolated_postgres(TEST_DB), "Requires an isolated gsme_rag_test PostgreSQL database")
 class BookingPostgresTests(LifecycleCases, TestCase):
     def setUp(self):
         from gsme_rag.storage.postgres import EvidenceStore
@@ -300,23 +300,48 @@ class CompanySecurityTests(TestCase):
         self.assertEqual(window.starts_at.hour, 7)
         with self.assertRaises(ValueError):
             ResourceInput(name="Calendar", calendar_id="primary", timezone="Asia/Karachi")
-
     def test_roles_are_server_owned_and_disabled_overrides_bootstrap(self):
         store, db = Mock(), MagicMock()
         store.connect.return_value.__enter__ = Mock(return_value=db)
         store.connect.return_value.__exit__ = Mock(return_value=False)
         roles = CompanyRoles(store, "t")
         principal = Principal("supabase:" + str(uuid4()))
+
         db.execute.return_value.fetchone.return_value = None
-        self.assertEqual(roles.role(principal), "disabled")
-        with patch.dict(os.environ, {"GSME_COMPANY_ADMIN_SUBJECTS": principal.subject}):
+
+        # New verified Supabase users receive Member access.
+        self.assertEqual(roles.role(principal), "member")
+
+        with patch.dict(
+            os.environ,
+            {"GSME_COMPANY_ADMIN_SUBJECTS": principal.subject},
+        ):
+            # The configured owner receives Admin access.
             self.assertEqual(roles.role(principal), "admin")
-            db.execute.return_value.fetchone.return_value = {"role": "disabled"}
+            self.assertTrue(roles.can_grant_admin(principal))
+
+            # Explicit disabling overrides bootstrap Admin access.
+            db.execute.return_value.fetchone.return_value = {
+                "role": "disabled"
+            }
+
             with self.assertRaises(HTTPException):
                 roles.require(principal, "admin")
+
+        # An ordinary administrator cannot promote another user to Admin.
+        ordinary_admin = Principal("supabase:" + str(uuid4()))
+        target = "supabase:" + str(uuid4())
+        db.execute.return_value.fetchone.return_value = {"role": "admin"}
+        with patch.dict(
+            os.environ,
+            {"GSME_COMPANY_ADMIN_SUBJECTS": principal.subject},
+        ):
+            with self.assertRaises(HTTPException):
+                roles.assign(ordinary_admin, target, "admin")
+
+        # Unverified guests cannot access Member features.
         with self.assertRaises(HTTPException):
             roles.require(Principal("guest:unverified"), "member")
-
     def test_supabase_uses_verified_user_not_client_role_claims(self):
         with patch.dict(os.environ, {"GSME_SUPABASE_URL": "https://example.supabase.co", "GSME_SUPABASE_PUBLISHABLE_KEY": "synthetic"}):
             auth = SupabaseAuth()
@@ -329,7 +354,7 @@ class CompanySecurityTests(TestCase):
                     auth.principal("token")
         with patch.object(auth, "_request") as request:
             auth.send_link("invited@example.test", "https://muse.example/api/auth/callback", "challenge")
-            self.assertFalse(request.call_args.kwargs["body"]["create_user"])
+            self.assertTrue(request.call_args.kwargs["body"]["create_user"])
 
     def test_guest_and_viewer_cannot_execute_booking_commands(self):
         store, db = Mock(), MagicMock()

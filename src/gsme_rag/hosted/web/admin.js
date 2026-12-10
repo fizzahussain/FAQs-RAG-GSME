@@ -12,6 +12,11 @@ async function loadAdmin(){
  const me=await (await api("access/me")).json();
  if(me.role!=="admin"){$("admin-content").hidden=true;$("admin-gate").hidden=false;throw new Error("Your account does not have administrator access.");}
  $("admin-gate").hidden=true;$("admin-content").hidden=false;
+ const adminOption=$("role-value").querySelector('option[value="admin"]');
+ adminOption.disabled=!me.can_grant_admin;
+ $("member-list").textContent=me.can_grant_admin
+   ? "You are the designated workspace administrator. You can grant Admin access to another account."
+   : "You are an administrator. Only the designated workspace administrator can grant Admin access.";
  const resources=await (await api("calendar/resources")).json();
  $("calendar-connection").textContent = !resources.enabled ? "Google Calendar credentials still need to be configured on the server." : resources.resources.length ? "Calendar connection configured. Availability is checked with Google when a visitor requests a time." : "One more step: add your booking calendar below so visitors can request a meeting.";
  $("calendar-setup").open = !resources.resources.length;
@@ -34,6 +39,7 @@ async function loadAdmin(){
       if (b.guest_contact) text.textContent += ` Contact supplied by guest (unverified): ${b.requester_name || ""}, ${b.requester_email || ""}.`;
       row.className = "card"; row.append(text);
       if (b.request_note) { const note=document.createElement("p"); note.textContent="Requester note: "+b.request_note; row.append(note); }
+      if (b.shared_context) { const context=document.createElement("pre"); context.textContent="Context shared by requester:\n"+b.shared_context; row.append(context); }
       for (const action of b.state === "creating" ? ["approve"] : ["approve", "deny"]) {
         const button = document.createElement("button"); button.type = "button";
         button.textContent = action === "deny" ? "Deny" : b.state === "creating" ? "Check / finish approved booking" : "Approve";
@@ -53,7 +59,6 @@ async function loadAdmin(){
     if (!reviews.bookings.length) $("booking-reviews").textContent = "No requests awaiting your review.";
     const members = await (await api("access/members")).json();
 
-    $("member-list").textContent = "You are signed in as an administrator. Your own access must be changed by another administrator.";
     $("member-cards").replaceChildren(...members.members.map(m => card(m.role, m.subject)));
     const source = await (await api("integrations/muse/schedules")).json();
 

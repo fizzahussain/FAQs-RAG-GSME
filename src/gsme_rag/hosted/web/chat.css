@@ -76,3 +76,11 @@ body.sidebar-collapsed{grid-template-columns:minmax(0,1fr)}
 .chat-header .account-pill{display:inline-block;padding:3px 9px;border-radius:20px;background:#e9eeeb;color:#536a60;font-size:11px;margin:3px 6px}.chat-header .account-pill.signed-in{background:#d8f0df;color:#155b35}
 
 .booking-toast{position:fixed;right:22px;top:20px;max-width:min(440px,90vw);z-index:1000;background:#123e34;color:#fff;border-radius:12px;padding:16px;box-shadow:0 8px 32px #0003}.booking-toast:has(#booking-alert[hidden]){display:none}.booking-toast p{margin:0 0 10px}.booking-toast button{border:1px solid #9bc9b7;background:transparent;color:#fff;border-radius:7px;padding:7px 12px}
+#meeting-summary{white-space:pre-wrap}
+.answer-actions{display:flex;align-items:center;gap:12px;margin-top:12px;color:var(--muted);font-size:.73rem}.answer-actions button{border:1px solid var(--line);border-radius:7px;background:#fff;color:var(--accent);font:inherit;padding:5px 10px;cursor:pointer}.answer-actions button:hover,.answer-actions button:focus-visible{background:#eaf3f2;border-color:#82aaa9}
+/* Keep long answers legible and make the selected chat easy to find. */
+#messages .message.assistant{padding:16px 18px;border:1px solid #e2ebea;border-radius:14px;background:#fff;box-shadow:0 2px 12px #244b4b06;line-height:1.7}
+#messages .message.assistant>p{max-width:75ch}
+.chat-history-row:has([aria-current="true"]){border-left:3px solid var(--accent)}
+.cited-source>summary{font-weight:600;line-height:1.5}
+@media(max-width:680px){#messages .message.assistant{padding:13px 14px;border-radius:12px}.chat-header{min-width:0}.header-title{min-width:0}.header-title>div{min-width:0}.header-title strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.workspace-switch button{padding:6px 7px;font-size:.69rem}.answer-actions{flex-wrap:wrap}}
