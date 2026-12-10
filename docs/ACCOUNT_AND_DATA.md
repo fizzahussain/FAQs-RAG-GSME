@@ -4,16 +4,17 @@ The deployed app uses two databases for different jobs:
 
 | System | What it stores | Where to look |
 | --- | --- | --- |
-| Supabase Auth | Invited users, confirmed email addresses, and password hashes | Supabase Dashboard → Authentication → Users |
+| Supabase Auth | Self-registered users, confirmed email addresses, and password hashes | Supabase Dashboard → Authentication → Users |
 | Render PostgreSQL | Meeting requests (`calendar_bookings`), booking calendars, company roles, documents, audit history, and hashed app sessions | Admin portal → Database records, or a PostgreSQL client |
 
 The Supabase project's public table editor can appear empty even when Auth users exist: Auth manages its own `auth` schema. Passwords are hashed by Supabase; the app never stores an email/password table or a plaintext password. The backend sends each password sign-in to Supabase Auth and checks the returned user. The browser then receives a seven-day, HTTP-only application cookie whose hash is stored in Render PostgreSQL.
 
 ## Set up a staff account
 
-1. In Supabase Dashboard, open **Authentication → Users** and invite the person's real email address. Confirm that `GSME_SUPABASE_URL` and `GSME_SUPABASE_PUBLISHABLE_KEY` on the Render core point to this same project.
-2. Have the person use the link once in the same browser. In **Account & password**, set a password. They can use the prominent email/password form on later visits.
-3. In the admin portal, open **Team access** and enter their Supabase User UID. Give them `member`, `viewer`, or `admin` access as appropriate. A new Auth account alone has no company access.
+1. In Supabase Dashboard, enable public email sign-up and email confirmation. Confirm that `GSME_SUPABASE_URL` and `GSME_SUPABASE_PUBLISHABLE_KEY` on the Render core point to this same project. Configure custom SMTP for reliable delivery to personal and company addresses.
+2. Anyone can enter an email in the app and create an account by verifying the link in that same browser. Verified new accounts are provisioned as ordinary `member` users, who can use member features and manage their own uploads. A GSME email does not grant additional access.
+3. Set the designated first administrator with `GSME_COMPANY_ADMIN_SUBJECTS=supabase:<verified-Auth-UUID>` on the core. That owner can grant Admin to other accounts. Other admins can manage users' ordinary roles, but cannot promote another admin. Email domains never grant Admin. Setting a role to `disabled` revokes app access.
+4. In **Account & password**, a user can set a password after following a fresh verified email link. Passwords are stored only by Supabase Auth.
 
 For an existing app session to be rechecked against the current Supabase user record every five minutes, add `GSME_SUPABASE_SERVICE_ROLE_KEY` to the **core service's** private Render environment. Obtain it from the same Supabase project. Keep this key only on the core service; it grants broad Auth administration rights. Rechecks deny removed, unconfirmed, anonymous, or banned users. A temporary Supabase outage blocks protected requests until the check succeeds. If this key is absent, sign-ins are still verified by Supabase, but later requests use the Render session record and the company role check.
 

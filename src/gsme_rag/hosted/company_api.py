@@ -166,6 +166,7 @@ def company_router(store, tenant, identity, provider, auth, rate, origin, guest_
             if not re.fullmatch(r"[A-Za-z0-9_-]{64}", verifier) or not code or len(code) > 2048:
                 raise InvalidIdentity("Start sign-in in this browser and use the newest link")
             principal = auth.exchange(code, verifier)
+            roles.ensure_default_member(principal)
             roles.require(principal, "viewer", "member", "admin")
             token = create_company_session(store, tenant, principal)
             auth.bind_password_setup(principal, token)
@@ -215,6 +216,7 @@ def company_router(store, tenant, identity, provider, auth, rate, origin, guest_
             raise HTTPException(401,"Email or password could not be verified. You can also use a sign-in link.") from None
         except IdentityUnavailable:
             raise HTTPException(503,"Company sign-in is temporarily unavailable") from None
+        roles.ensure_default_member(principal)
         roles.require(principal, "viewer", "member", "admin")
         token = create_company_session(store, tenant, principal)
         delete_company_session(store, tenant, request.cookies.get(cookie))
@@ -247,6 +249,7 @@ def company_router(store, tenant, identity, provider, auth, rate, origin, guest_
     def me(principal=Depends(reader)):
         admin_key = getattr(auth, "admin_key", None)
         return {"subject": principal.subject, "role": roles.role(principal), "calendar_enabled": provider.enabled,
+                "can_grant_admin": roles.can_grant_admin(principal),
                 "supabase_recheck_configured": isinstance(admin_key, str) and bool(admin_key)}
 
     @router.get("/integrations/muse/schedules", tags=["Public source ingestion"])

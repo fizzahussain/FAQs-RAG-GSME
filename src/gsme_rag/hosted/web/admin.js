@@ -12,6 +12,11 @@ async function loadAdmin(){
  const me=await (await api("access/me")).json();
  if(me.role!=="admin"){$("admin-content").hidden=true;$("admin-gate").hidden=false;throw new Error("Your account does not have administrator access.");}
  $("admin-gate").hidden=true;$("admin-content").hidden=false;
+ const adminOption=$("role-value").querySelector('option[value="admin"]');
+ adminOption.disabled=!me.can_grant_admin;
+ $("member-list").textContent=me.can_grant_admin
+   ? "You are the designated workspace administrator. You can grant Admin access to another account."
+   : "You are an administrator. Only the designated workspace administrator can grant Admin access.";
  const resources=await (await api("calendar/resources")).json();
  $("calendar-connection").textContent = !resources.enabled ? "Google Calendar credentials still need to be configured on the server." : resources.resources.length ? "Calendar connection configured. Availability is checked with Google when a visitor requests a time." : "One more step: add your booking calendar below so visitors can request a meeting.";
  $("calendar-setup").open = !resources.resources.length;
@@ -54,7 +59,6 @@ async function loadAdmin(){
     if (!reviews.bookings.length) $("booking-reviews").textContent = "No requests awaiting your review.";
     const members = await (await api("access/members")).json();
 
-    $("member-list").textContent = "You are signed in as an administrator. Your own access must be changed by another administrator.";
     $("member-cards").replaceChildren(...members.members.map(m => card(m.role, m.subject)));
     const source = await (await api("integrations/muse/schedules")).json();
 
