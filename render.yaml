@@ -40,6 +40,8 @@ services:
         sync: false
       - key: GSME_COMPANY_ADMIN_SUBJECTS
         sync: false
+      - key: GSME_CALENDAR_SERVICE_ACCOUNT_FILE
+        sync: false
       - key: GSME_CALENDAR_CLIENT_ID
         sync: false
       - key: GSME_CALENDAR_CLIENT_SECRET
