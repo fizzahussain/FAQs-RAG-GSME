@@ -44,7 +44,7 @@ class GoogleCalendar:
         self.client_secret = os.getenv("GSME_CALENDAR_CLIENT_SECRET", "")
         self.refresh_token = os.getenv("GSME_CALENDAR_REFRESH_TOKEN", "")
         token_file = os.getenv("GSME_CALENDAR_REFRESH_TOKEN_FILE", "")
-        if not self.refresh_token and token_file:
+        if not self.service_account_file and not self.refresh_token and token_file:
             self.refresh_token = Path(token_file).read_text(encoding="utf-8").strip()
         self._service_account_credentials = None
         self._token, self._expiry, self._lock = "", 0, Lock()
