@@ -8,6 +8,9 @@ from urllib.parse import quote, urlencode
 import time
 
 import httpx
+from google.auth.exceptions import GoogleAuthError
+from google.auth.transport.requests import Request
+from google.oauth2 import service_account
 
 from gsme_rag.observability import emit
 
@@ -28,20 +31,62 @@ def parse_time(value):
 
 
 class GoogleCalendar:
-    """One dedicated organizer account; refresh token remains on the server."""
+    """Google Calendar transport using a service account or legacy user OAuth."""
+
+    SERVICE_ACCOUNT_SCOPES = (
+        "https://www.googleapis.com/auth/calendar.events",
+        "https://www.googleapis.com/auth/calendar.events.freebusy",
+    )
 
     def __init__(self):
+        self.service_account_file = os.getenv("GSME_CALENDAR_SERVICE_ACCOUNT_FILE", "").strip()
         self.client_id = os.getenv("GSME_CALENDAR_CLIENT_ID", "")
         self.client_secret = os.getenv("GSME_CALENDAR_CLIENT_SECRET", "")
         self.refresh_token = os.getenv("GSME_CALENDAR_REFRESH_TOKEN", "")
         token_file = os.getenv("GSME_CALENDAR_REFRESH_TOKEN_FILE", "")
         if not self.refresh_token and token_file:
             self.refresh_token = Path(token_file).read_text(encoding="utf-8").strip()
+        self._service_account_credentials = None
         self._token, self._expiry, self._lock = "", 0, Lock()
 
     @property
+    def auth_mode(self):
+        if self.service_account_file:
+            return "service_account"
+        if self.client_id and self.client_secret and self.refresh_token:
+            return "oauth_refresh_token"
+        return "not_configured"
+
+    @property
     def enabled(self):
-        return bool(self.client_id and self.client_secret and self.refresh_token)
+        # A configured but missing/invalid key remains enabled so the health
+        # check reports an authorization failure instead of silently skipping it.
+        return self.auth_mode != "not_configured"
+
+    def _service_account_access_token(self):
+        try:
+            if self._service_account_credentials is None:
+                self._service_account_credentials = service_account.Credentials.from_service_account_file(
+                    self.service_account_file, scopes=self.SERVICE_ACCOUNT_SCOPES
+                )
+            self._service_account_credentials.refresh(Request())
+            token = self._service_account_credentials.token
+            if not isinstance(token, str) or not token:
+                raise ValueError("Service account did not return an access token")
+            self._token = token
+            expiry = self._service_account_credentials.expiry
+            if expiry is None:
+                lifetime = 300
+            else:
+                if expiry.tzinfo is None:
+                    expiry = expiry.replace(tzinfo=timezone.utc)
+                lifetime = (expiry - datetime.now(timezone.utc)).total_seconds()
+            self._expiry = time.monotonic() + max(0, lifetime - 60)
+            return self._token
+        except (OSError, ValueError, GoogleAuthError) as error:
+            emit("calendar.authorization.failed", mode="service_account",
+                 error_type=type(error).__name__)
+            raise CalendarUnavailable("Calendar service-account authorization unavailable") from None
 
     def _access_token(self):
         if not self.enabled:
@@ -49,6 +94,8 @@ class GoogleCalendar:
         with self._lock:
             if time.monotonic() < self._expiry:
                 return self._token
+            if self.service_account_file:
+                return self._service_account_access_token()
             try:
                 with httpx.Client(timeout=15, follow_redirects=False) as client:
                     result = client.post("https://oauth2.googleapis.com/token", data={
