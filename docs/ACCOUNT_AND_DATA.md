@@ -43,6 +43,22 @@ SELECT name, timezone, active FROM booking_resources ORDER BY name;
 
 The meeting table is `calendar_bookings`. There is no `booking_requests` table in this schema. Use a dedicated PostgreSQL account with `SELECT` privileges if several staff need direct SQL access; the Render application database URL may have broader write privileges.
 
+## Google Calendar authentication
+
+The booking provider supports either the existing OAuth refresh-token setup or
+service-account credentials. Set `GSME_CALENDAR_SERVICE_ACCOUNT_FILE` only when
+the service-account JSON is present. That setting selects service-account auth;
+an unreadable/invalid key fails closed and does not fall back to OAuth. With the
+path unset, the existing `GSME_CALENDAR_CLIENT_ID`, client secret and refresh
+token remain the selected method. The service account requests only Calendar
+event-management and free/busy scopes. Share an existing user-owned booking
+calendar with its service-account email as **Make changes to events**; the app
+does not create calendars or implement domain-wide delegation. On Render, put
+the JSON in the core service's Secret Files and set the path to
+`/etc/secrets/<filename>`. Never commit, log or paste the JSON key. See the
+[deployment setup and verification guide](SETUP_AND_VERIFICATION_0.23.2.md) for
+the full local/Render procedure and read-only integration check.
+
 ## Meeting context and public-answer cache
 
 A meeting requester may explicitly share a bounded snapshot with staff: up to

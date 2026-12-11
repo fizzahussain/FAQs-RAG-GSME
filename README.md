@@ -393,6 +393,21 @@ variables exist: add them as a booking resource in company administration, using
 the explicit Calendar settings > Integrate calendar ID (not `primary`) and
 `Asia/Karachi`. Set that timezone on the dedicated Google calendar too.
 
+An alternative server-to-server authentication mode is available with
+`GSME_CALENDAR_SERVICE_ACCOUNT_FILE`. When set, the app loads that Google service
+account JSON file, requests only the Calendar `events` and `freebusy` scopes,
+refreshes credentials with `google-auth`, and reuses the cached credential until
+near expiry. This setting takes precedence over OAuth; a configured but invalid
+file fails closed rather than changing identity. For this mode, share an
+existing, user-owned booking calendar with the service account email as **Make
+changes to events**. The code does not create calendars or impersonate Workspace
+users. Locally, keep the key outside Git and point the setting at it. On Render,
+upload it as a service Secret File and use its `/etc/secrets/<filename>` path;
+never put JSON contents in `render.yaml` or an ordinary env var. The integration
+check reports the selected mode and runs only a free/busy query. Detailed steps
+and the Workspace-policy limitation are in
+[`docs/SETUP_AND_VERIFICATION_0.23.2.md`](docs/SETUP_AND_VERIFICATION_0.23.2.md).
+
 Deploy the reviewed `dev` changes through the existing single-service Render
 Blueprint after setting the administrator subject and Supabase callback URL.
 Keep `GSME_HOSTED_ORIGIN=https://gsme-muse.onrender.com` (no trailing slash), the
