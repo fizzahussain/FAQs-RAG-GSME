@@ -8,7 +8,7 @@ from pathlib import Path
 from threading import RLock
 from concurrent.futures import ThreadPoolExecutor
 from unittest import TestCase, skipUnless
-from unittest.mock import Mock, MagicMock, patch
+from unittest.mock import Mock, MagicMock, patch, call
 from uuid import uuid4
 
 import httpx
@@ -354,7 +354,7 @@ class CompanySecurityTests(TestCase):
                     auth.principal("token")
         with patch.object(auth, "_request") as request:
             auth.send_link("invited@example.test", "https://muse.example/api/auth/callback", "challenge")
-            self.assertTrue(request.call_args.kwargs["body"]["create_user"])
+            self.assertFalse(request.call_args.kwargs["body"]["create_user"])
 
     def test_guest_and_viewer_cannot_execute_booking_commands(self):
         store, db = Mock(), MagicMock()
@@ -402,6 +402,219 @@ class CompanySecurityTests(TestCase):
         provider.refresh_token = ""
         with self.assertRaises(CalendarUnavailable):
             provider._access_token()
+
+    def test_google_service_account_refresh_is_cached_with_calendar_scopes(self):
+        service_file = "C:/local-secrets/google-calendar.json"
+
+        class SyntheticCredentials:
+            valid = False
+            token = None
+
+            def __init__(self):
+                self.refresh_count = 0
+
+            def refresh(self, request):
+                self.refresh_count += 1
+                self.token = "synthetic-service-account-token"
+                self.valid = True
+
+        credentials = SyntheticCredentials()
+        environment = {
+            "GSME_CALENDAR_SERVICE_ACCOUNT_FILE": service_file,
+            # Service-account selection must take precedence, even if OAuth is
+            # also configured, so a broken key never silently changes identity.
+            "GSME_CALENDAR_CLIENT_ID": "synthetic-client",
+            "GSME_CALENDAR_CLIENT_SECRET": "synthetic-secret",
+            "GSME_CALENDAR_REFRESH_TOKEN": "synthetic-refresh-token",
+        }
+        with patch.dict(os.environ, environment):
+            provider = GoogleCalendar()
+
+        self.assertEqual(provider.auth_method, "service_account")
+        self.assertTrue(provider.enabled)
+        with (
+            patch(
+                "google.oauth2.service_account.Credentials.from_service_account_file",
+                return_value=credentials,
+            ) as load_credentials,
+            patch("google.auth.transport.requests.Request") as request,
+        ):
+            self.assertEqual(
+                provider._access_token(),
+                "synthetic-service-account-token",
+            )
+            self.assertEqual(
+                provider._access_token(),
+                "synthetic-service-account-token",
+            )
+
+        load_credentials.assert_called_once_with(
+            service_file,
+            scopes=(
+                "https://www.googleapis.com/auth/calendar.events",
+                "https://www.googleapis.com/auth/calendar.freebusy",
+            ),
+        )
+        self.assertEqual(credentials.refresh_count, 1)
+        request.assert_called_once_with()
+
+    def test_invalid_service_account_file_does_not_fall_back_to_oauth(self):
+        with patch.dict(
+            os.environ,
+            {
+                "GSME_CALENDAR_SERVICE_ACCOUNT_FILE": "C:/missing/key.json",
+                "GSME_CALENDAR_CLIENT_ID": "synthetic-client",
+                "GSME_CALENDAR_CLIENT_SECRET": "synthetic-secret",
+                "GSME_CALENDAR_REFRESH_TOKEN": "synthetic-refresh-token",
+            },
+        ):
+            provider = GoogleCalendar()
+
+        self.assertTrue(provider.enabled)
+        self.assertEqual(provider.auth_method, "service_account")
+        with (
+            patch(
+                "google.oauth2.service_account.Credentials.from_service_account_file",
+                side_effect=FileNotFoundError("synthetic private key path"),
+            ) as load_credentials,
+            patch("httpx.Client") as http_client,
+            patch("gsme_rag.hosted.calendar_provider.emit") as emit,
+        ):
+            with self.assertRaises(CalendarUnavailable) as error:
+                provider._access_token()
+
+        self.assertNotIn("synthetic private key path", str(error.exception))
+        load_credentials.assert_called_once()
+        http_client.assert_not_called()
+        emit.assert_called_once_with(
+            "calendar.auth.failed",
+            method="service_account",
+            error_type="FileNotFoundError",
+        )
+
+    def test_service_account_401_invalidates_cached_credential_for_refresh(self):
+        class SyntheticCredentials:
+            def __init__(self):
+                self.token = None
+                self.expiry = None
+                self.refresh_count = 0
+
+            @property
+            def valid(self):
+                return bool(self.token)
+
+            def refresh(self, request):
+                self.refresh_count += 1
+                self.token = f"synthetic-token-{self.refresh_count}"
+
+        credentials = SyntheticCredentials()
+        with patch.dict(
+            os.environ,
+            {
+                "GSME_CALENDAR_SERVICE_ACCOUNT_FILE": "C:/local-secrets/calendar.json",
+                "GSME_CALENDAR_CLIENT_ID": "",
+                "GSME_CALENDAR_CLIENT_SECRET": "",
+                "GSME_CALENDAR_REFRESH_TOKEN": "",
+                "GSME_CALENDAR_REFRESH_TOKEN_FILE": "",
+            },
+        ):
+            provider = GoogleCalendar()
+
+        rejected = httpx.Response(
+            401,
+            request=httpx.Request(
+                "GET",
+                "https://www.googleapis.com/calendar/v3/calendars/test/events",
+            ),
+        )
+        with (
+            patch(
+                "google.oauth2.service_account.Credentials.from_service_account_file",
+                return_value=credentials,
+            ),
+            patch("google.auth.transport.requests.Request"),
+            patch("httpx.Client") as client,
+        ):
+            self.assertEqual(provider._access_token(), "synthetic-token-1")
+            client.return_value.__enter__.return_value.request.return_value = rejected
+            with self.assertRaises(CalendarUnavailable):
+                provider._request("GET", "calendars/test/events")
+            self.assertIsNone(credentials.token)
+            self.assertEqual(provider._access_token(), "synthetic-token-2")
+
+        self.assertEqual(credentials.refresh_count, 2)
+
+    def test_oauth_remains_selected_when_service_account_path_is_unset(self):
+        with patch.dict(
+            os.environ,
+            {
+                "GSME_CALENDAR_SERVICE_ACCOUNT_FILE": "",
+                "GSME_CALENDAR_CLIENT_ID": "synthetic-client",
+                "GSME_CALENDAR_CLIENT_SECRET": "synthetic-secret",
+                "GSME_CALENDAR_REFRESH_TOKEN": "synthetic-refresh-token",
+                "GSME_CALENDAR_REFRESH_TOKEN_FILE": "",
+            },
+        ):
+            provider = GoogleCalendar()
+
+        self.assertEqual(provider.auth_method, "oauth_refresh_token")
+        self.assertTrue(provider.enabled)
+
+    def test_integration_check_uses_selected_service_account_for_read_only_freebusy(self):
+        from tools.check_company_integrations import check_calendar
+
+        class SyntheticCredentials:
+            valid = False
+            token = None
+
+            def refresh(self, request):
+                self.token = "synthetic-service-account-token"
+                self.valid = True
+
+        calendar_id = "synthetic-bookings@example.test"
+        response = httpx.Response(
+            200,
+            json={"calendars": {calendar_id: {"busy": []}}},
+            request=httpx.Request(
+                "POST",
+                "https://www.googleapis.com/calendar/v3/freeBusy",
+            ),
+        )
+        with patch.dict(
+            os.environ,
+            {
+                "GSME_CALENDAR_SERVICE_ACCOUNT_FILE": "C:/local-secrets/calendar.json",
+                "GSME_CALENDAR_CLIENT_ID": "",
+                "GSME_CALENDAR_CLIENT_SECRET": "",
+                "GSME_CALENDAR_REFRESH_TOKEN": "",
+                "GSME_CALENDAR_REFRESH_TOKEN_FILE": "",
+            },
+        ):
+            provider = GoogleCalendar()
+
+        with (
+            patch(
+                "google.oauth2.service_account.Credentials.from_service_account_file",
+                return_value=SyntheticCredentials(),
+            ),
+            patch("google.auth.transport.requests.Request"),
+            patch("httpx.Client") as client,
+            patch("builtins.print") as output,
+        ):
+            client.return_value.__enter__.return_value.request.return_value = response
+            self.assertTrue(check_calendar(provider, calendar_id))
+
+        self.assertEqual(
+            client.return_value.__enter__.return_value.request.call_args.args[:2],
+            (
+                "POST",
+                "https://www.googleapis.com/calendar/v3/freeBusy",
+            ),
+        )
+        self.assertIn(
+            call("calendar_auth_method", "service_account"),
+            output.call_args_list,
+        )
 
     def test_failed_or_mismatched_google_creation_never_confirms_booking(self):
         fixture = BookingUnitTests()

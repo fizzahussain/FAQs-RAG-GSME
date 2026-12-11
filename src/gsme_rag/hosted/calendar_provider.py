@@ -28,24 +28,71 @@ def parse_time(value):
 
 
 class GoogleCalendar:
-    """One dedicated organizer account; refresh token remains on the server."""
+    """Google Calendar transport with service-account and OAuth credentials."""
+
+    SERVICE_ACCOUNT_SCOPES = (
+        "https://www.googleapis.com/auth/calendar.events",
+        "https://www.googleapis.com/auth/calendar.freebusy",
+    )
 
     def __init__(self):
+        self.service_account_file = os.getenv("GSME_CALENDAR_SERVICE_ACCOUNT_FILE", "").strip()
         self.client_id = os.getenv("GSME_CALENDAR_CLIENT_ID", "")
         self.client_secret = os.getenv("GSME_CALENDAR_CLIENT_SECRET", "")
         self.refresh_token = os.getenv("GSME_CALENDAR_REFRESH_TOKEN", "")
-        token_file = os.getenv("GSME_CALENDAR_REFRESH_TOKEN_FILE", "")
-        if not self.refresh_token and token_file:
+        token_file = os.getenv("GSME_CALENDAR_REFRESH_TOKEN_FILE", "").strip()
+        if not self.service_account_file and not self.refresh_token and token_file:
             self.refresh_token = Path(token_file).read_text(encoding="utf-8").strip()
         self._token, self._expiry, self._lock = "", 0, Lock()
+        self._service_credentials = None
+
+    @property
+    def auth_method(self):
+        if self.service_account_file:
+            return "service_account"
+        if self.client_id and self.client_secret and self.refresh_token:
+            return "oauth_refresh_token"
+        return "not_configured"
 
     @property
     def enabled(self):
-        return bool(self.client_id and self.client_secret and self.refresh_token)
+        # A configured service-account path selects that method even if its file
+        # is missing or invalid; it must fail closed rather than use OAuth instead.
+        return self.auth_method != "not_configured"
 
     def _access_token(self):
         if not self.enabled:
             raise CalendarUnavailable("Configure the booking calendar credentials")
+        if self.service_account_file:
+            return self._service_account_access_token()
+        return self._oauth_access_token()
+
+    def _service_account_access_token(self):
+        """Refresh and reuse service-account credentials without logging secrets."""
+        try:
+            from google.auth.transport.requests import Request
+            from google.oauth2 import service_account
+
+            with self._lock:
+                if self._service_credentials is None:
+                    self._service_credentials = service_account.Credentials.from_service_account_file(
+                        self.service_account_file,
+                        scopes=self.SERVICE_ACCOUNT_SCOPES,
+                    )
+                credentials = self._service_credentials
+                if not credentials.valid:
+                    credentials.refresh(Request())
+                if not credentials.token:
+                    raise ValueError("Service-account refresh returned no token")
+                return credentials.token
+        except Exception as error:
+            emit("calendar.auth.failed", method="service_account", error_type=type(error).__name__)
+            raise CalendarUnavailable(
+                "Calendar service-account authorization unavailable; check its secret file and permissions"
+            ) from None
+
+    def _oauth_access_token(self):
+        """Existing OAuth refresh-token flow, used only when no service file is set."""
         with self._lock:
             if time.monotonic() < self._expiry:
                 return self._token
@@ -76,7 +123,13 @@ class GoogleCalendar:
             if result.status_code == 409:
                 raise CalendarConflict("Calendar event already exists")
             if result.status_code == 401:
-                self._expiry = 0
+                with self._lock:
+                    self._expiry = 0
+                    if self._service_credentials is not None:
+                        # google-auth's valid property then forces a refresh on
+                        # the next call instead of reusing a rejected bearer.
+                        self._service_credentials.token = None
+                        self._service_credentials.expiry = None
             result.raise_for_status()
             data = result.json() if result.content else {}
             if not isinstance(data, dict):

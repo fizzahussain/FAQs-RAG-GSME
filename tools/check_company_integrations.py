@@ -15,6 +15,22 @@ from gsme_rag.hosted.calendar_provider import CalendarUnavailable, GoogleCalenda
 from gsme_rag.hosted.supabase import SupabaseAuth
 
 
+def check_calendar(calendar, calendar_id):
+    """Verify the selected auth mode with a read-only free/busy request."""
+    print("calendar_auth_method", calendar.auth_method)
+    if not calendar.enabled:
+        print("calendar_check not_configured")
+        return False
+    try:
+        start = datetime.now(UTC) + timedelta(days=2)
+        busy = calendar.busy(calendar_id, start, start + timedelta(hours=1))
+        print("calendar_freebusy accepted; busy_intervals", len(busy))
+        return True
+    except (httpx.HTTPError, ValueError, KeyError, CalendarUnavailable) as error:
+        print("calendar_check", type(error).__name__)
+        return False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--calendar-id", default="primary")
@@ -41,28 +57,10 @@ def main():
                               "disable_signup", data.get("disable_signup"))
             except (httpx.HTTPError, ValueError) as error:
                 print(label, type(error).__name__)
-        if not calendar.enabled:
-            print("calendar_refresh not_configured")
-            return
-        try:
-            response = client.post("https://oauth2.googleapis.com/token", data={
-                "client_id": calendar.client_id, "client_secret": calendar.client_secret,
-                "refresh_token": calendar.refresh_token, "grant_type": "refresh_token"})
-            print("calendar_refresh HTTP", response.status_code)
-            data = response.json()
-            if response.status_code != 200:
-                code = data.get("error")
-                print("calendar_authorization", code if code in {"invalid_grant", "invalid_client", "unauthorized_client", "access_denied"} else "rejected")
-                return
-            calendar._token = data["access_token"]
-            import time
-            calendar._expiry = time.monotonic() + 60
-            start = datetime.now(UTC) + timedelta(days=2)
-            busy = calendar.busy(args.calendar_id, start, start + timedelta(hours=1))
-            print("calendar_freebusy accepted; busy_intervals", len(busy))
-        except (httpx.HTTPError, ValueError, KeyError, CalendarUnavailable) as error:
-            print("calendar_check", type(error).__name__)
+        if not check_calendar(calendar, args.calendar_id):
+            return 1
+        return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

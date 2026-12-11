@@ -280,19 +280,19 @@ administration. A GSME address does not gain extra privileges from its domain.
 Admins can change any verified account to `viewer`, `member`, `admin` or `disabled`;
 an explicit `disabled` entry revokes app access and overrides bootstrap access.
 
-The browser submits its email to `POST /api/auth/link` (`/api/auth/code` remains
-an alias). The backend sends `/auth/v1/otp` with `create_user=true`, an S256 PKCE
-challenge and the fixed server-configured redirect URL. Supabase creates a new
-account as needed, but the app grants a session only after verifying the email.
-The callback provisions the standard member role unless an existing role or the
-exact bootstrap administrator UID applies. A short-lived, HttpOnly,
-SameSite=Lax cookie holds the random verifier. Supabase's email link verifies at
-its own `GET /auth/v1/verify` endpoint, then redirects to the app callback with a
-single-use authorization code. The backend exchanges the code plus verifier at
-`/auth/v1/token?grant_type=pkce`, verifies the returned access token through
-Supabase `/auth/v1/user`, constructs `Principal("supabase:" + verified_user_id)`,
-and checks the server-owned company role. Browser email and user metadata never
-grant admin access. The numeric-code `/api/auth/verify` flow has been retired.
+New users submit email and password to `POST /api/auth/signup`. The backend calls
+Supabase `/auth/v1/signup` with an S256 PKCE challenge and a fixed callback URL.
+The confirmation email must link to `/api/auth/callback` with `token_hash` and
+`type=email`; that route verifies the hash through Supabase `/auth/v1/verify`.
+The callback then rechecks the returned access token at `/auth/v1/user` before
+creating an app session. Existing PKCE links with a `code` remain supported and
+are exchanged with the verifier at `/auth/v1/token?grant_type=pkce`. The
+passwordless `/api/auth/link` route now only signs in existing accounts
+(`create_user=false`). Recovery links use `type=recovery`; resend confirmation
+uses `/auth/v1/resend`. The callback provisions `member` idempotently unless an
+existing role or exact bootstrap administrator UID applies. Browser email and
+user metadata never grant admin access. See the setup guide for the required
+Supabase email-template links; the app cannot read or alter dashboard templates.
 
 The app then issues a random, HttpOnly session cookie (Secure and host-only on
 HTTPS) with a fixed seven-day lifetime. Only its SHA-256 digest, tenant, verified
@@ -392,6 +392,21 @@ must all belong to the same OAuth client. No Calendar ID/timezone environment
 variables exist: add them as a booking resource in company administration, using
 the explicit Calendar settings > Integrate calendar ID (not `primary`) and
 `Asia/Karachi`. Set that timezone on the dedicated Google calendar too.
+
+An alternative server-to-server authentication mode is available with
+`GSME_CALENDAR_SERVICE_ACCOUNT_FILE`. When set, the app loads that Google service
+account JSON file, requests only the Calendar `events` and `freebusy` scopes,
+refreshes credentials with `google-auth`, and reuses the cached credential until
+near expiry. This setting takes precedence over OAuth; a configured but invalid
+file fails closed rather than changing identity. For this mode, share an
+existing, user-owned booking calendar with the service account email as **Make
+changes to events**. The code does not create calendars or impersonate Workspace
+users. Locally, keep the key outside Git and point the setting at it. On Render,
+upload it as a service Secret File and use its `/etc/secrets/<filename>` path;
+never put JSON contents in `render.yaml` or an ordinary env var. The integration
+check reports the selected mode and runs only a free/busy query. Detailed steps
+and the Workspace-policy limitation are in
+[`docs/SETUP_AND_VERIFICATION_0.23.2.md`](docs/SETUP_AND_VERIFICATION_0.23.2.md).
 
 Deploy the reviewed `dev` changes through the existing single-service Render
 Blueprint after setting the administrator subject and Supabase callback URL.
@@ -681,17 +696,18 @@ company identity: the browser verifies the company session before clearing its U
 Use the same HTTPS hostname/browser and allow first-party cookies. Google browser
 credentials remain separate from this Supabase session flow.
 
-Supabase users may now sign in through Company sign-in > Sign in with a password.
-To set a password, first use a fresh magic link, then open Account & password >
-Set a password within five minutes. Supabase owns password verification/storage;
+Supabase users sign up with a chosen password and confirm their email, then can
+sign in with that password. Existing passwordless users can request a sign-in or
+password recovery email and open Account & password > Set or reset a password
+within five minutes. Supabase owns password verification/storage;
 the application neither stores nor logs passwords. A verified Supabase access
 token is kept in a bounded server-memory cache, usable for five minutes and bound to the
 new opaque application session, for a single password setup attempt. Restarting
 the server invalidates this temporary setup proof but preserves the seven-day
 application session. Setup enforces company membership and same-origin writes.
-If the proof expired or the server restarted, use another magic link. Forgotten
-passwords can be replaced through this same verified-link flow; public sign-up
-remains disabled. Password sign-in does not send a magic-link email per login.
+If the proof expired or the server restarted, request another recovery link.
+Forgotten passwords use the recovery email flow; public sign-up is enabled when
+configured in Supabase. Password sign-in does not send an email per login.
 Supabase may apply project-specific password policy or recent-login requirements.
 
 Gemini recovery status now names Gemini, not Ollama. Safe diagnostics distinguish

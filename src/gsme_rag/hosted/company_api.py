@@ -35,7 +35,7 @@ from .sessions import (
     create_company_session,
     delete_company_session,
 )
-from .supabase import SignInRateLimited
+from .supabase import PasswordPolicyError, SignInRateLimited
 
 
 class CodeRequest(BaseModel):
@@ -45,6 +45,10 @@ class CodeRequest(BaseModel):
 
 class PasswordSignIn(CodeRequest):
     password: SecretStr = Field(min_length=1, max_length=256)
+
+
+class PasswordSignup(CodeRequest):
+    password: SecretStr = Field(min_length=12, max_length=256)
 
 
 class PasswordSetup(BaseModel):
@@ -156,22 +160,74 @@ def company_router(store, tenant, identity, provider, auth, rate, origin, guest_
         response.set_cookie(pkce_cookie, verifier, max_age=3600, secure=secure, httponly=True, samesite="lax", path="/")
         return response
 
+    @router.post("/auth/signup", tags=["Company sign-in"])
+    def password_signup(body: PasswordSignup, request: Request):
+        browser_write(request)
+        rate("signup:" + (request.client.host if request.client else "unknown"), 5)
+        rate("signup-email:" + sha256(body.email.strip().casefold().encode()).hexdigest(), 1)
+        verifier = secrets.token_urlsafe(48)
+        challenge = urlsafe_b64encode(sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        redirect = (trusted_admin_origin(request) or origin) + "/api/auth/callback"
+        try:
+            auth.sign_up_password(body.email.strip(), body.password.get_secret_value(), redirect, challenge)
+        except SignInRateLimited as error:
+            raise HTTPException(429, "Too many confirmation emails. Wait before trying again.",
+                                headers={"Retry-After": str(error.retry_after)}) from None
+        except PasswordPolicyError:
+            raise HTTPException(400, "Choose a stronger password that meets the account requirements.") from None
+        except InvalidIdentity:
+            raise HTTPException(400, "Registration could not be completed. Check the password requirements or use sign in if you already have an account.") from None
+        except IdentityUnavailable:
+            raise HTTPException(503, "Registration is temporarily unavailable. Try again later.") from None
+        response = JSONResponse({"message": "Check your email to verify your address. Open the newest confirmation link; then you can sign in with your password."})
+        response.set_cookie(pkce_cookie, verifier, max_age=3600, secure=secure, httponly=True,
+                            samesite="lax", path="/")
+        return response
+
+    @router.post("/auth/resend-confirmation", tags=["Company sign-in"])
+    def resend_confirmation(body: CodeRequest, request: Request):
+        browser_write(request)
+        rate("resend-confirmation:" + (request.client.host if request.client else "unknown"), 5)
+        rate("resend-confirmation-email:" + sha256(body.email.strip().casefold().encode()).hexdigest(), 1)
+        identity_call(lambda: auth.resend_confirmation(body.email.strip(),
+                      (trusted_admin_origin(request) or origin) + "/api/auth/callback"))
+        return {"message": "If this account is awaiting verification, a new confirmation email has been sent. Check your inbox before requesting another."}
+
+    @router.post("/auth/password/recover", tags=["Company sign-in"])
+    def password_recover(body: CodeRequest, request: Request):
+        browser_write(request)
+        rate("password-recover:" + (request.client.host if request.client else "unknown"), 5)
+        rate("password-recover-email:" + sha256(body.email.strip().casefold().encode()).hexdigest(), 1)
+        identity_call(lambda: auth.recover_password(body.email.strip(),
+                      (trusted_admin_origin(request) or origin) + "/api/auth/callback"))
+        return {"message": "If this address has an account, a password reset link has been sent. Open the newest link and set a new password."}
+
     @router.get("/auth/callback", tags=["Company sign-in"])
     def callback(request: Request):
         rate("signin-callback:" + (request.client.host if request.client else "unknown"), 10)
         verifier = request.cookies.get(pkce_cookie, "")
         code = request.query_params.get("code", "")
+        token_hash = request.query_params.get("token_hash", "")
+        link_type = request.query_params.get("type", "")
         response = RedirectResponse("/#auth_error=invalid_link", status_code=303)
         try:
-            if not re.fullmatch(r"[A-Za-z0-9_-]{64}", verifier) or not code or len(code) > 2048:
-                raise InvalidIdentity("Start sign-in in this browser and use the newest link")
-            principal = auth.exchange(code, verifier)
+            if code and not token_hash:
+                if not re.fullmatch(r"[A-Za-z0-9_-]{64}", verifier) or len(code) > 2048:
+                    raise InvalidIdentity("Start sign-in in this browser and use the newest link")
+                principal = auth.exchange(code, verifier)
+            elif token_hash and not code and link_type in {"email", "recovery"}:
+                if not re.fullmatch(r"[A-Za-z0-9_-]{20,2048}", token_hash):
+                    raise InvalidIdentity("Invalid email verification link")
+                principal = auth.verify_token_hash(token_hash, link_type)
+            else:
+                raise InvalidIdentity("Invalid email verification link")
             roles.ensure_default_member(principal)
             roles.require(principal, "viewer", "member", "admin")
             token = create_company_session(store, tenant, principal)
             auth.bind_password_setup(principal, token)
             delete_company_session(store, tenant, request.cookies.get(cookie))
-            response = RedirectResponse("/#auth_success=1", status_code=303)
+            outcome = "password_reset" if link_type == "recovery" else ("verified" if token_hash else "1")
+            response = RedirectResponse("/#auth_success=" + outcome, status_code=303)
             response.set_cookie(cookie, token, max_age=SESSION_SECONDS, secure=secure,
                                 httponly=True, samesite="lax", path="/")
         except IdentityUnavailable:
@@ -230,6 +286,8 @@ def company_router(store, tenant, identity, provider, auth, rate, origin, guest_
         rate("password-setup:"+principal.subject,5)
         try:
             auth.set_password(principal,body.password.get_secret_value(),request.cookies.get(cookie,""))
+        except PasswordPolicyError:
+            raise HTTPException(400,"Password rejected by the account policy. Choose a stronger password and request a fresh reset link.") from None
         except InvalidIdentity:
             raise HTTPException(409,"Use a new sign-in link, then set your password within five minutes.") from None
         except IdentityUnavailable:

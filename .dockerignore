@@ -3,6 +3,9 @@
 .env
 .env.*
 !.env.example
+*service-account*.json
+*service_account*.json
+google-calendar-credentials.json
 data
 validation
 _deps

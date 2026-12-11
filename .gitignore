@@ -13,6 +13,9 @@ tmp*
 pip-ephem-wheel-cache-*/
 validation/
 data/
+*service-account*.json
+*service_account*.json
+google-calendar-credentials.json
 _deps/
 GSME_RAG_Storage_*.zip
 GSME_Positive_Tests.pdf

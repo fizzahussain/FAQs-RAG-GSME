@@ -100,6 +100,12 @@ class CompanyBrowserTests(TestCase):
                 data = {"message":"Password saved. You can now sign in with your email and password."}
             elif path == "/api/auth/link":
                 data = {"message":"Synthetic sign-in link sent"}
+            elif path == "/api/auth/signup":
+                data = {"message":"Check your email to verify your address."}
+            elif path == "/api/auth/resend-confirmation":
+                data = {"message":"A new confirmation email has been sent."}
+            elif path == "/api/auth/password/recover":
+                data = {"message":"A password reset link has been sent."}
             elif path == "/api/auth/logout":
                 signed_in = False
                 data = {"message":"Signed out"}
@@ -161,20 +167,37 @@ class CompanyBrowserTests(TestCase):
                 page.goto("http://localhost/admin")
                 expect(page.locator("#admin-gate")).to_be_visible()
                 expect(page.locator("#admin-content")).to_be_hidden()
-                expect(page.get_by_role("link", name="Company sign-in", exact=True)).to_have_attribute("href", "/?signin=1")
-                page.get_by_role("link", name="Company sign-in", exact=True).click()
+                expect(page.get_by_role("link", name="Sign in", exact=True)).to_have_attribute("href", "/?signin=1")
+                page.get_by_role("link", name="Sign in", exact=True).click()
                 expect(page.locator("#company-signin")).to_be_visible()
                 page.locator("#close-company-signin").click()
                 page.goto("http://localhost/")
                 page.locator("#signin").click()
-                page.locator("#password-signin-options summary").click()
+                page.locator("#signup-options summary").click()
+                page.locator("#signup-email").fill("synthetic@example.test")
+                page.locator("#signup-password").fill("synthetic-password-123")
+                page.locator("#signup-repeat-password").fill("synthetic-password-123")
+                page.locator("#company-signup-form button").click()
+                expect(page.locator("#company-signin-notice")).to_contain_text("verify")
+                page.locator("#resend-confirmation").click()
+                expect(page.locator("#company-signin-notice")).to_contain_text("confirmation")
+                page.locator("#link-signin-options summary").click()
                 page.locator("#company-email").fill("synthetic@example.test")
                 page.locator("#send-company-link").click()
                 expect(page.locator("#company-signin-notice")).to_contain_text("sent")
+                page.locator("#password-recover-options summary").click()
+                page.locator("#recover-email").fill("synthetic@example.test")
+                page.locator("#password-recover-form button").click()
+                expect(page.locator("#company-signin-notice")).to_contain_text("reset link")
                 # Backend callback/security is exercised in test_magic_link.
                 signed_in = True
-                page.goto("http://localhost/?returned=1#auth_success=1")
+                page.goto("http://localhost/?recovered=1#auth_success=password_reset")
+                expect(page.locator("#account-dialog")).to_be_visible()
+                expect(page.locator("#notice")).to_contain_text("Set your new password")
+                page.locator("#close-account").click()
+                page.goto("http://localhost/?returned=1#auth_success=verified")
                 expect(page.locator("#signout")).to_be_visible()
+                expect(page.locator("#notice")).to_contain_text("Email verified successfully")
                 page.reload()
                 expect(page.locator("#signout")).to_be_visible()
                 page.locator("#question").fill("Book a meeting")
@@ -253,10 +276,9 @@ class CompanyBrowserTests(TestCase):
                 self.assertEqual(calendar_writes,[booking_id])
                 page.locator("#close-meetings").click()
                 page.goto("http://localhost/?expired=1#error=access_denied&error_code=otp_expired&error_description=PRIVATE")
-                expect(page.locator("#company-signin-notice")).to_contain_text("invalid, expired, already used")
+                expect(page.locator("#company-signin-notice")).to_contain_text("invalid, expired or already used")
                 self.assertEqual(page.evaluate("location.hash"), "")
                 self.assertNotIn("PRIVATE", page.locator("#company-signin-notice").inner_text())
-                page.locator("#password-signin-options summary").click()
                 page.locator("#password-email").fill("synthetic@example.test")
                 page.locator("#signin-password").fill("synthetic-password")
                 page.locator("#password-signin-form button").click()

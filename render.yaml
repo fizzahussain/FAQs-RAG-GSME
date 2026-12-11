@@ -46,6 +46,13 @@ services:
         sync: false
       - key: GSME_CALENDAR_REFRESH_TOKEN
         sync: false
+      - key: GSME_CALENDAR_SERVICE_ACCOUNT_FILE
+        sync: false
+      # Optional alternative: upload the JSON key in this service's Render
+      # Secret Files, then set GSME_CALENDAR_SERVICE_ACCOUNT_FILE to
+      # /etc/secrets/google-calendar-service-account.json in the dashboard.
+      # Never commit the JSON or put its contents in an environment variable.
+      # If set, service-account auth is selected without OAuth fallback.
       - key: GSME_MUSE_SYNC_ENABLED
         value: "yes"
       - key: GSME_MUSE_SYNC_MODE
