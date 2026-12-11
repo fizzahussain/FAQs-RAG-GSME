@@ -7,6 +7,7 @@ bookings. External calendar writers can still race a free/busy check.
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
+from typing import Literal
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -14,6 +15,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .calendar_provider import CalendarConflict, CalendarUnavailable, parse_time
+from .booking_email import queue_booking_email
 from .roles import CompanyRoles
 from gsme_rag.observability import emit
 
@@ -63,6 +65,10 @@ class ResourceInput(BaseModel):
         return self
 
 
+class BookingReschedule(TimeWindow):
+    confirmed: Literal[True]
+
+
 def public_booking(row):
     return {k: row[k] for k in ("id", "resource_id", "title", "starts_at", "ends_at", "state", "expires_at")} | {
         "request_note": row.get("request_note"), "shared_context": row.get("shared_context")}
@@ -73,8 +79,9 @@ class BookingService:
         self.store, self.tenant, self.provider = store, tenant, provider
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
-    def _resource(self, db, resource_id, lock=False):
-        row = db.execute("SELECT * FROM booking_resources WHERE tenant_id=%s AND id=%s AND active" +
+    def _resource(self, db, resource_id, lock=False, include_inactive=False):
+        row = db.execute("SELECT * FROM booking_resources WHERE tenant_id=%s AND id=%s" +
+                         ("" if include_inactive else " AND active") +
                          (" FOR UPDATE" if lock else ""), (self.tenant, resource_id)).fetchone()
         if not row:
             raise HTTPException(404, "Booking resource unavailable")
@@ -130,6 +137,13 @@ class BookingService:
             raise HTTPException(403, "Another staff member must review your booking request")
         return row
 
+    def _managed(self, db, booking_id):
+        row = db.execute("SELECT * FROM calendar_bookings WHERE tenant_id=%s AND id=%s FOR UPDATE",
+                         (self.tenant, booking_id)).fetchone()
+        if not row:
+            raise HTTPException(404, "Booking unavailable")
+        return row
+
     def _future(self, window):
         if window.starts_at <= self.clock() + timedelta(minutes=2):
             raise HTTPException(422, "Choose a start at least two minutes in the future")
@@ -138,9 +152,11 @@ class BookingService:
 
     def _overlap(self, db, resource_id, start, end, exclude=None):
         return bool(db.execute("""SELECT 1 FROM calendar_bookings
-            WHERE tenant_id=%s AND resource_id=%s AND state IN ('creating','confirmed','cancelling')
-            AND starts_at<%s AND ends_at>%s AND (%s::uuid IS NULL OR id<>%s) LIMIT 1""",
-            (self.tenant, resource_id, end, start, exclude, exclude)).fetchone())
+            WHERE tenant_id=%s AND resource_id=%s
+            AND ((state IN ('creating','confirmed','cancelling','rescheduling') AND starts_at<%s AND ends_at>%s)
+              OR (state='rescheduling' AND reschedule_starts_at<%s AND reschedule_ends_at>%s))
+            AND (%s::uuid IS NULL OR id<>%s) LIMIT 1""",
+            (self.tenant, resource_id, end, start, end, start, exclude, exclude)).fetchone())
 
     def availability(self, resource_id, window):
         self._future(window)
@@ -184,13 +200,13 @@ class BookingService:
             self._audit(db, principal, "booking.proposed", booking_id)
             return public_booking(row)
 
-    def _matches_event(self, event, row):
+    def _matches_event(self, event, row, start=None, end=None):
         try:
             return (event.get("status") != "cancelled"
                 and event.get("id") == row["event_id"]
                 and event.get("extendedProperties", {}).get("private", {}).get("gsme_booking_id") == str(row["id"])
-                and parse_time(event["start"]["dateTime"]) == row["starts_at"]
-                and parse_time(event["end"]["dateTime"]) == row["ends_at"])
+                and parse_time(event["start"]["dateTime"]) == (start or row["starts_at"])
+                and parse_time(event["end"]["dateTime"]) == (end or row["ends_at"]))
         except (KeyError, ValueError, TypeError):
             return False
 
@@ -222,6 +238,7 @@ class BookingService:
                 reviewed_at=now(),updated_at=now() WHERE id=%s RETURNING *""",
                 (principal.subject, booking_id)).fetchone()
             self._audit(db, principal, "booking.denied", booking_id)
+            queue_booking_email(db, self.tenant, row, "denied")
             return public_booking(row)
 
     def approve(self, principal, booking_id):
@@ -272,22 +289,107 @@ class BookingService:
             row = db.execute("UPDATE calendar_bookings SET state='confirmed',updated_at=now() WHERE id=%s RETURNING *",
                              (booking_id,)).fetchone()
             self._audit(db, principal, "booking.confirmed", booking_id)
+            queue_booking_email(db, self.tenant, row, "confirmed")
             return public_booking(row)
 
-    def cancel(self, principal, booking_id):
+    def reschedule(self, principal, booking_id, window):
+        """Admin-only, retryable update of the existing Google event.
+
+        A persisted target lets a retry finish after a lost Calendar response.
+        A different target is rejected until that in-flight change is resolved.
+        """
+        CompanyRoles(self.store, self.tenant).require(principal, "admin")
+        self._future(window)
         with self.store.connect() as db:
-            row = self._owned(db, booking_id, principal, lock=True)
+            row = self._managed(db, booking_id)
+            resource = self._resource(db, row["resource_id"], lock=True, include_inactive=True)
+            if row["state"] == "confirmed" and row["starts_at"] == window.starts_at and row["ends_at"] == window.ends_at:
+                event = self.provider.get(resource["calendar_id"], row["event_id"])
+                if not event or not self._matches_event(event, row):
+                    raise CalendarUnavailable("Calendar event changed outside Muse; operator review required")
+                return public_booking(row)
+            if row["state"] not in {"confirmed", "rescheduling"}:
+                raise HTTPException(409, "Only confirmed meetings can be rescheduled")
+            if row["state"] == "rescheduling":
+                if (row["reschedule_starts_at"], row["reschedule_ends_at"]) != (window.starts_at, window.ends_at):
+                    raise HTTPException(409, "Another time change is in progress; retry the original time first")
+            else:
+                event = self.provider.get(resource["calendar_id"], row["event_id"])
+                if not event or not self._matches_event(event, row):
+                    raise CalendarUnavailable("Calendar event changed outside Muse; operator review required")
+                if self._overlap(db, row["resource_id"], window.starts_at, window.ends_at, row["id"]):
+                    raise HTTPException(409, "That time overlaps another booking")
+                if self.provider.busy_except(resource["calendar_id"], window.starts_at, window.ends_at,
+                                             row["event_id"], resource["timezone"]):
+                    raise HTTPException(409, "Calendar is busy; choose another time")
+                db.execute("""UPDATE calendar_bookings SET state='rescheduling',reschedule_starts_at=%s,
+                    reschedule_ends_at=%s,updated_at=now() WHERE id=%s""",
+                    (window.starts_at, window.ends_at, booking_id))
+                self._audit(db, principal, "booking.reschedule_requested", booking_id)
+        with self.store.connect() as db:
+            row = self._managed(db, booking_id)
+            resource = self._resource(db, row["resource_id"], lock=True, include_inactive=True)
+            if row["state"] == "confirmed" and (row["starts_at"], row["ends_at"]) == (window.starts_at, window.ends_at):
+                return public_booking(row)
+            if row["state"] != "rescheduling":
+                raise HTTPException(409, "Booking changed; refresh before retrying")
+            event = self.provider.get(resource["calendar_id"], row["event_id"])
+            if not event:
+                raise CalendarUnavailable("Calendar event missing; operator review required")
+            if not self._matches_event(event, row, window.starts_at, window.ends_at):
+                if not self._matches_event(event, row):
+                    raise CalendarUnavailable("Calendar event changed outside Muse; operator review required")
+                if self._overlap(db, row["resource_id"], window.starts_at, window.ends_at, row["id"]):
+                    raise HTTPException(409, "That time overlaps another booking")
+                if self.provider.busy_except(resource["calendar_id"], window.starts_at, window.ends_at,
+                                             row["event_id"], resource["timezone"]):
+                    raise HTTPException(409, "Calendar is busy; choose another time")
+                event = self.provider.reschedule(resource, row, window.starts_at, window.ends_at)
+            if not self._matches_event(event, row, window.starts_at, window.ends_at):
+                raise CalendarUnavailable("Calendar update needs reconciliation; retry the same time")
+            row = db.execute("""UPDATE calendar_bookings SET starts_at=%s,ends_at=%s,state='confirmed',
+                reschedule_starts_at=NULL,reschedule_ends_at=NULL,updated_at=now() WHERE id=%s RETURNING *""",
+                (window.starts_at, window.ends_at, booking_id)).fetchone()
+            self._audit(db, principal, "booking.rescheduled", booking_id)
+            queue_booking_email(db, self.tenant, row, "rescheduled")
+            return public_booking(row)
+
+    def abort_reschedule(self, principal, booking_id):
+        """Release a pending target only if Google still has the original slot."""
+        CompanyRoles(self.store, self.tenant).require(principal, "admin")
+        with self.store.connect() as db:
+            row = self._managed(db, booking_id)
+            if row["state"] != "rescheduling":
+                raise HTTPException(409, "No time change is in progress")
+            resource = self._resource(db, row["resource_id"], lock=True, include_inactive=True)
+            event = self.provider.get(resource["calendar_id"], row["event_id"])
+            if not event or not self._matches_event(event, row):
+                raise CalendarUnavailable("Calendar may have changed; retry the time change or contact the operator")
+            row = db.execute("""UPDATE calendar_bookings SET state='confirmed',reschedule_starts_at=NULL,
+                reschedule_ends_at=NULL,updated_at=now() WHERE id=%s RETURNING *""",
+                (booking_id,)).fetchone()
+            self._audit(db, principal, "booking.reschedule_aborted", booking_id)
+            return public_booking(row)
+
+    def cancel(self, principal, booking_id, *, as_admin=False):
+        if as_admin:
+            CompanyRoles(self.store, self.tenant).require(principal, "admin")
+        with self.store.connect() as db:
+            row = self._managed(db, booking_id) if as_admin else self._owned(db, booking_id, principal, lock=True)
             if row["state"] in {"cancelled", "denied"}:
                 return public_booking(row)
             if row["state"] in {"proposed", "pending_approval"}:
                 row = db.execute("UPDATE calendar_bookings SET state='cancelled',updated_at=now() WHERE id=%s RETURNING *",
                                  (booking_id,)).fetchone()
                 self._audit(db, principal, "booking.cancelled", booking_id)
+                queue_booking_email(db, self.tenant, row, "cancelled" if as_admin else "cancelled_by_you")
                 return public_booking(row)
+            if row["state"] == "rescheduling":
+                raise HTTPException(409, "Finish the time change before cancelling this meeting")
             db.execute("UPDATE calendar_bookings SET state='cancelling',updated_at=now() WHERE id=%s", (booking_id,))
         with self.store.connect() as db:
-            row = self._owned(db, booking_id, principal, lock=True)
-            resource = self._resource(db, row["resource_id"], lock=True)
+            row = self._managed(db, booking_id) if as_admin else self._owned(db, booking_id, principal, lock=True)
+            resource = self._resource(db, row["resource_id"], lock=True, include_inactive=True)
             if row["state"] == "cancelled":
                 return public_booking(row)
             event = self.provider.get(resource["calendar_id"], row["event_id"])
@@ -298,4 +400,5 @@ class BookingService:
             row = db.execute("UPDATE calendar_bookings SET state='cancelled',updated_at=now() WHERE id=%s RETURNING *",
                              (booking_id,)).fetchone()
             self._audit(db, principal, "booking.cancelled", booking_id)
+            queue_booking_email(db, self.tenant, row, "cancelled" if as_admin else "cancelled_by_you")
             return public_booking(row)

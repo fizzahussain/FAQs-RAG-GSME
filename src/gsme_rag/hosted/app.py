@@ -52,6 +52,7 @@ from .sessions import company_cookie, company_principal
 from .admin_boundary import admin_origin
 from .history import ChatHistory, source_keys
 from .public_cache import PublicAnswerCache, all_public_faq_sources
+from .booking_email import BookingEmailOutbox
 from .streaming import answer_stream
 from .supabase import SupabaseAuth
 from .calendar_provider import GoogleCalendar, CalendarUnavailable
@@ -197,6 +198,7 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
         configure_console_logging(settings.data_dir)
     store = store or EvidenceStore(settings.database_url)
     public_answer_cache = PublicAnswerCache(store, hosted.tenant)
+    booking_email = BookingEmailOutbox(store, hosted.tenant)
     history = ChatHistory(store, hosted.tenant)
     auth = supabase_auth or SupabaseAuth()
     calendar_provider = calendar_provider or GoogleCalendar()
@@ -274,6 +276,18 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
                        if muse_sync_enabled() and sync_mode() == "inline" and schema_ready else None)
         if muse_thread:
             muse_thread.start()
+        def send_booking_updates():
+            while not worker_stop.is_set():
+                try:
+                    booking_email.deliver_due()
+                except Exception as error:
+                    emit("booking.email.worker_failed", error_type=type(error).__name__)
+                if worker_stop.wait(30):
+                    break
+        email_thread = (Thread(target=send_booking_updates,name="gsme-booking-email",daemon=True)
+                        if booking_email.enabled and worker_enabled and schema_ready else None)
+        if email_thread:
+            email_thread.start()
         try:
             yield
         finally:
@@ -282,6 +296,8 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
                 await asyncio.to_thread(thread.join, 5)
             if muse_thread:
                 await asyncio.to_thread(muse_thread.join, 5)
+            if email_thread:
+                await asyncio.to_thread(email_thread.join, 5)
             await asyncio.to_thread(worker_pool.shutdown, wait=True, cancel_futures=False)
 
     app = FastAPI(title="GSME Muse", version=__version__, docs_url=None, redoc_url=None, openapi_url=None,

@@ -77,6 +77,12 @@ body.sidebar-collapsed{grid-template-columns:minmax(0,1fr)}
 
 .booking-toast{position:fixed;right:22px;top:20px;max-width:min(440px,90vw);z-index:1000;background:#123e34;color:#fff;border-radius:12px;padding:16px;box-shadow:0 8px 32px #0003}.booking-toast:has(#booking-alert[hidden]){display:none}.booking-toast p{margin:0 0 10px}.booking-toast button{border:1px solid #9bc9b7;background:transparent;color:#fff;border-radius:7px;padding:7px 12px}
 #meeting-summary{white-space:pre-wrap}
+#meetings-notice.error,#company-signin-notice.error,#account-notice.error{background:#fff0ed;color:#922b24;border:1px solid #f0b4aa;border-radius:10px;padding:11px 13px}
+.booking-card[data-state="cancelled"],.booking-card[data-state="denied"],.booking-card[data-state="conflict"]{background:#fff0ed;border-color:#f0b4aa;color:#7d3029}
+#notice.error{background:#fff0ed;color:#922b24;border:1px solid #f0b4aa;border-radius:8px;padding:7px 11px;max-height:none}
+#notice.error details,#meetings-notice.error details,#company-signin-notice.error details{font-size:.77rem;margin-top:6px;color:#6d4c47}
+.booking-toast.warning{background:#9a2e29;color:white}
+.booking-toast.warning button{border-color:#f1b5ae}
 .answer-actions{display:flex;align-items:center;gap:12px;margin-top:12px;color:var(--muted);font-size:.73rem}.answer-actions button{border:1px solid var(--line);border-radius:7px;background:#fff;color:var(--accent);font:inherit;padding:5px 10px;cursor:pointer}.answer-actions button:hover,.answer-actions button:focus-visible{background:#eaf3f2;border-color:#82aaa9}
 /* Keep long answers legible and make the selected chat easy to find. */
 #messages .message.assistant{padding:16px 18px;border:1px solid #e2ebea;border-radius:14px;background:#fff;box-shadow:0 2px 12px #244b4b06;line-height:1.7}

@@ -234,8 +234,12 @@ async function api(path, options = {}) {
       detail = "The running server does not have this delete route. Stop and restart the chatbot, then refresh this page.";
     if (response.status === 404 && path === "chat/stream")
       detail = "Restart the chatbot server and refresh this page to enable streaming replies.";
-    throw new Error(detail +
-      (reference ? ` (Request ${reference})` : ""));
+    const friendly = response.status >= 500 ? "This service is temporarily unavailable. Please try again in a moment." :
+      response.status === 404 && detail === "Not Found" ? "We couldn't find that item. Refresh the page and try again." :
+      response.status === 403 && /^(Forbidden|Not authorized)$/i.test(detail) ? "Your account cannot do that. Ask an administrator if you need access." : detail;
+    const error = new Error(friendly);
+    error.requestId = reference; error.status = response.status; error.technical = detail;
+    throw error;
   }
   return response;
 }
@@ -388,7 +392,16 @@ function clearPrivateState() {
   $("googleButton").replaceChildren(); $("file").value = "";
   setSearchMode("chat");
 }
-function showError(error) { $("notice").textContent = error.message; $("notice").classList.add("error"); }
+function renderUserError(node, error) {
+  node.replaceChildren(); node.classList.add("error"); node.append(document.createTextNode(error.message || "Something went wrong. Please try again."));
+  if (error.requestId) {
+    const details=document.createElement("details"), summary=document.createElement("summary");
+    summary.textContent="Technical details for support";
+    details.append(summary,document.createTextNode(`Request ${error.requestId} · HTTP ${error.status || "unknown"}`));
+    node.append(details);
+  }
+}
+function showError(error) { renderUserError($("notice"), error); }
 
 async function original(version) {
   closePreview();
@@ -826,7 +839,7 @@ $("signin").onclick = () => {
 const companyJson = async (path, body, method = "POST") =>
   (await api(path, {method, headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)})).json();
 const bookingState = state => ({proposed:"Draft", pending_approval:"Awaiting staff approval",
-  creating:"Approved; finishing Calendar booking", confirmed:"Confirmed", denied:"Denied",
+  creating:"Approved; finishing Calendar booking", confirmed:"Confirmed", rescheduling:"Updating meeting time", denied:"Denied",
   cancelling:"Cancelling", cancelled:"Cancelled", expired:"Expired", conflict:"Time conflict"})[state] || state;
 
 async function loadMeetings(quiet = false) {
@@ -839,7 +852,7 @@ async function loadMeetings(quiet = false) {
   const selectedResource = $("meeting-resource").value;
   $("meeting-resource").replaceChildren(...resources.resources.map(r => new Option(`${r.name} (${r.timezone})`, r.id)));
   if (resources.resources.some(r => r.id === selectedResource)) $("meeting-resource").value = selectedResource;
-  $("booking-identity-note").textContent = me.role === "guest" ? "Your requests are saved for this browser. Use the same browser to check their status." : "Showing requests made with your company account. Guest requests stay in the browser session that created them.";
+  $("booking-identity-note").textContent = me.role === "guest" ? "Your requests are saved for this browser. Use the same browser to check their status." : "Showing requests made with your account. Guest requests stay in the browser session that created them.";
   $("meeting-timezone").textContent = `Your timezone: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`;
   $("meetings-notice").textContent = !resources.enabled ? "The operator still needs to connect Google Calendar." :
     !resources.resources.length ? (me.role === "admin" ? "Open the Admin portal to connect your booking calendar." : "Meeting requests are not available yet. A staff administrator needs to add the booking calendar.") :
@@ -847,13 +860,13 @@ async function loadMeetings(quiet = false) {
     "Check availability, then submit your request. Staff must approve it before it is booked.";
   $("meeting-form").hidden = me.role === "viewer" || !resources.enabled || !resources.resources.length;
   $("admin-portal-link").hidden = me.role !== "admin";
-  $("guest-booking-contact").hidden = me.role !== "guest";
-  $("booking-contact-name").required = me.role === "guest";
-  $("booking-contact-email").required = me.role === "guest";
+  $("guest-booking-contact").hidden = false;
+  $("booking-contact-name").required = true;
+  $("booking-contact-email").required = true;
   $("my-bookings").replaceChildren();
   for (const b of bookings.bookings) {
     const row = document.createElement("div"), text = document.createElement("p");
-    row.className = "booking-card";
+    row.className = "booking-card"; row.dataset.state = b.state;
     const expired = b.state === "proposed" && new Date(b.expires_at) <= new Date();
     text.textContent = `${b.title} · ${new Date(b.starts_at).toLocaleString()} – ${new Date(b.ends_at).toLocaleString()} · ${expired ? "Draft expired: choose a new time" : bookingState(b.state)}`;
     row.append(text);
@@ -868,7 +881,7 @@ async function loadMeetings(quiet = false) {
         if (!window.confirm(`Cancel “${b.title}”?`)) return;
         cancel.disabled = true;
         try { await companyJson(`bookings/${b.id}/cancel`, {confirmed: true}); await loadMeetings(); }
-        catch (error) { $("meetings-notice").textContent = error.message; cancel.disabled = false; }
+        catch (error) { renderUserError($("meetings-notice"),error); cancel.disabled = false; }
       }; row.append(cancel);
     }
     $("my-bookings").append(row);
@@ -876,6 +889,7 @@ async function loadMeetings(quiet = false) {
   if (!bookings.bookings.length) $("my-bookings").textContent = "No requests yet. Choose a time above to get started.";
   trackBookingChanges(bookings);
   if (quiet) $("meetings-notice").textContent = previousNotice;
+  else $("meetings-notice").classList.toggle("error", !resources.enabled || !resources.resources.length || me.role === "viewer");
 
 }
 
@@ -886,10 +900,8 @@ function meetingBody() {
     share_prior_context: $("meeting-share-context").checked,
     starts_at: new Date($("meeting-start").value).toISOString(), ends_at: new Date($("meeting-end").value).toISOString()};
   if (body.share_prior_context && activeChat) body.context_chat_id = activeChat;
-  if (!credential && !companySignedIn) {
-    body.requester_name = $("booking-contact-name").value.trim();
-    body.requester_email = $("booking-contact-email").value.trim();
-  }
+  body.requester_name = $("booking-contact-name").value.trim();
+  body.requester_email = $("booking-contact-email").value.trim();
   return body;
 }
 
@@ -948,7 +960,8 @@ $("check-meeting").onclick = async () => {
     const b = {resource_id:$("meeting-resource").value, starts_at:new Date($("meeting-start").value).toISOString(), ends_at:new Date($("meeting-end").value).toISOString()};
     const result = await companyJson(`calendar/resources/${b.resource_id}/availability`, {starts_at:b.starts_at, ends_at:b.ends_at});
     $("meetings-notice").textContent = result.available ? "Available now. Review your request to continue." : "This calendar is busy. Choose another time.";
-  } catch (error) { $("meetings-notice").textContent = error.message; }
+    $("meetings-notice").classList.toggle("error",!result.available);
+  } catch (error) { renderUserError($("meetings-notice"),error); }
   finally { button.disabled=false; }
 };
 $("meeting-form").onsubmit = async event => {
@@ -968,10 +981,10 @@ $("meeting-form").onsubmit = async event => {
     const text = `Request submitted: ${submitted.title}. We will notify you here when staff approve or deny it.`;
     $("meetings-notice").textContent = text; bookingToast(text); message("assistant",text);
 
-  } catch (error) { $("meetings-notice").textContent = error.message; }
+  } catch (error) { renderUserError($("meetings-notice"),error); }
   finally { button.disabled = false; }
 };
-$("confirm-meeting").onclick = () => confirmPendingMeeting().catch(error => { $("meetings-notice").textContent = error.message; });
+$("confirm-meeting").onclick = () => confirmPendingMeeting().catch(error => renderUserError($("meetings-notice"),error));
 $("close-company-signin").onclick = () => {
   $("company-signup-form").reset(); $("password-signin-form").reset();
   $("company-signin").close();
@@ -980,35 +993,35 @@ $("company-signin-form").onsubmit = async event => {
   event.preventDefault(); const button = event.submitter; button.disabled = true;
   try {
     const result = await companyJson("auth/link", {email:$("company-email").value.trim()});
-    $("company-signin-notice").textContent = result.message;
-  } catch (error) { $("company-signin-notice").textContent = error.message; }
+    $("company-signin-notice").classList.remove("error"); $("company-signin-notice").textContent = result.message;
+  } catch (error) { renderUserError($("company-signin-notice"),error); }
   finally { button.disabled = false; }
 };
 
 $("company-signup-form").onsubmit = async event => {
   event.preventDefault();
   if ($("signup-password").value !== $("signup-repeat-password").value) {
-    $("company-signin-notice").textContent = "The passwords do not match."; return;
+    renderUserError($("company-signin-notice"),new Error("The passwords do not match.")); return;
   }
   const button = event.submitter; button.disabled = true;
   try {
     const result = await companyJson("auth/signup", {email:$("signup-email").value.trim(),password:$("signup-password").value});
-    $("company-signin-notice").textContent = result.message;
-  } catch (error) { $("company-signin-notice").textContent = error.message; }
+    $("company-signin-notice").classList.remove("error"); $("company-signin-notice").textContent = result.message;
+  } catch (error) { renderUserError($("company-signin-notice"),error); }
   finally { $("signup-password").value = $("signup-repeat-password").value = ""; button.disabled = false; }
 };
 $("resend-confirmation").onclick = async event => {
   const email = $("signup-email").value.trim();
   if (!$("signup-email").checkValidity() || !email) { $("company-signin-notice").textContent = "Enter your email address above first."; return; }
   const button = event.currentTarget; button.disabled = true;
-  try { const result = await companyJson("auth/resend-confirmation", {email}); $("company-signin-notice").textContent = result.message; }
-  catch (error) { $("company-signin-notice").textContent = error.message; }
+  try { const result = await companyJson("auth/resend-confirmation", {email}); $("company-signin-notice").classList.remove("error"); $("company-signin-notice").textContent = result.message; }
+  catch (error) { renderUserError($("company-signin-notice"),error); }
   finally { button.disabled = false; }
 };
 $("password-recover-form").onsubmit = async event => {
   event.preventDefault(); const button = event.submitter; button.disabled = true;
-  try { const result = await companyJson("auth/password/recover", {email:$("recover-email").value.trim()}); $("company-signin-notice").textContent = result.message; }
-  catch (error) { $("company-signin-notice").textContent = error.message; }
+  try { const result = await companyJson("auth/password/recover", {email:$("recover-email").value.trim()}); $("company-signin-notice").classList.remove("error"); $("company-signin-notice").textContent = result.message; }
+  catch (error) { renderUserError($("company-signin-notice"),error); }
   finally { button.disabled = false; }
 };
 
@@ -1064,12 +1077,12 @@ $("meeting-start").addEventListener("change", () => {
 });
 
 function renderAccount(role) {
-  $("account-status").textContent = companySignedIn ? `Signed in to company${role ? " - " + role : ""}` : "Guest browsing - company sign-in optional for meeting requests";
+  $("account-status").textContent = companySignedIn ? `Signed in to your account${role ? " · " + role : ""}` : "Browsing as a guest · sign in for your account";
   $("account-status").classList.toggle("signed-in", companySignedIn);
-  $("header-account-status").textContent = companySignedIn ? "Company account - signed in" : "Guest browsing";
+  $("header-account-status").textContent = companySignedIn ? "Signed in" : "Guest browsing";
   $("header-account-status").classList.toggle("signed-in", companySignedIn);
   $("account-settings").hidden = !companySignedIn || config.auth_provider !== "supabase";
-  $("account-summary").textContent = companySignedIn ? "You are signed in to your company workspace." : "You are browsing as a guest.";
+  $("account-summary").textContent = companySignedIn ? "You are signed in to your account." : "You are browsing as a guest.";
 }
 async function restoreCompanySession() {
   const epoch = sessionEpoch, wasSignedIn = companySignedIn;
@@ -1078,7 +1091,7 @@ async function restoreCompanySession() {
   companySignedIn = Boolean(r.signed_in);
   if (wasSignedIn && !companySignedIn) { sessionEpoch++; clearPrivateState(); }
   renderAccount(r.role);
-  if (r.expired) $("account-status").textContent = "Company session expired - sign in to continue";
+  if (r.expired) $("account-status").textContent = "Your session expired. Please sign in again.";
 }
 $("account-settings").onclick = () => { $("account-notice").textContent = ""; $("account-dialog").showModal(); };
 $("close-account").onclick = () => $("account-dialog").close();
@@ -1087,21 +1100,22 @@ $("password-signin-form").onsubmit = async e => {
   try { await companyJson("auth/password/signin", {email:$("password-email").value.trim(),password:$("signin-password").value});
     $("signin-password").value=""; sessionEpoch++; clearPrivateState();
     await Promise.all([library(),loadChats()]); await restoreCompanySession(); $("company-signin").close();
-    $("notice").textContent="Signed in. Your company session is remembered for seven days.";
-  } catch(e){$("company-signin-notice").textContent=e.message;} finally {$("signin-password").value="";button.disabled=false;}
+    $("notice").textContent="Signed in. This browser will remember your session for seven days.";
+  } catch(e){renderUserError($("company-signin-notice"),e);} finally {$("signin-password").value="";button.disabled=false;}
 };
 $("password-setup-form").onsubmit = async e => {
   e.preventDefault(); if($("setup-password").value!==$("repeat-password").value){$("account-notice").textContent="The passwords do not match.";return;}
   const button=e.submitter;button.disabled=true;
-  try { const r=await companyJson("auth/password/setup",{password:$("setup-password").value});$("account-notice").textContent=r.message;
-  }catch(e){$("account-notice").textContent=e.message;}finally{$("password-setup-form").reset();button.disabled=false;}
+  try { const r=await companyJson("auth/password/setup",{password:$("setup-password").value});$("account-notice").classList.remove("error");$("account-notice").textContent=r.message;
+  }catch(e){renderUserError($("account-notice"),e);}finally{$("password-setup-form").reset();button.disabled=false;}
 };
 
 let bookingTracking = false;
 const bookingStates = new Map();
 try { bookingTracking = sessionStorage.getItem("gsme-bookings-active") === "yes"; } catch {}
-function bookingToast(text) {
+function bookingToast(text, warning=false) {
   $("booking-alert").textContent = text; $("booking-alert").hidden = false;
+  $("booking-alert").parentElement.classList.toggle("warning",warning);
   $("booking-updates").textContent = text;
   const item=document.createElement("li");item.textContent=text;$("booking-update-list").prepend(item);
   while($("booking-update-list").children.length>20)$("booking-update-list").lastChild.remove();
@@ -1113,9 +1127,9 @@ function trackBookingChanges(data) {
   try { const saved=JSON.parse(localStorage.getItem(key) || "null");if(saved && typeof saved==="object" && !Array.isArray(saved)) previous=saved; } catch {}
   const next = {};
   for (const b of data.bookings) {
-    next[b.id] = b.state;
-    if (["confirmed","denied","conflict","cancelled"].includes(b.state) && previous[b.id] !== b.state)
-      bookingToast(`${b.title}: ${bookingState(b.state)}. ${new Date(b.starts_at).toLocaleString()}`);
+    next[b.id] = `${b.state}:${b.starts_at}:${b.ends_at}`;
+    if (["confirmed","denied","conflict","cancelled"].includes(b.state) && previous[b.id] !== next[b.id])
+      bookingToast(`${b.title}: ${bookingState(b.state)}. ${new Date(b.starts_at).toLocaleString()}`, b.state!=="confirmed");
   }
   if(bookingStates.size>16)bookingStates.clear();bookingStates.set(key,next);
   try { localStorage.setItem(key,JSON.stringify(next)); } catch {}

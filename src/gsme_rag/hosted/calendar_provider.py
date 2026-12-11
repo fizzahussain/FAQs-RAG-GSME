@@ -5,6 +5,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from threading import Lock
 from urllib.parse import quote, urlencode
+from zoneinfo import ZoneInfo
 import time
 
 import httpx
@@ -176,6 +177,31 @@ class GoogleCalendar:
 
     def get(self, calendar_id, event_id):
         return self._request("GET", f"calendars/{quote(calendar_id, safe='')}/events/{event_id}", missing=True)
+
+    def busy_except(self, calendar_id, start, end, event_id, timezone_name="UTC"):
+        """Check all visible events, excluding only this booking's own event.
+
+        Free/busy does not identify which event occupies a slot. If event
+        listing is incomplete or unavailable, events() fails closed.
+        """
+        for event in self.events(calendar_id, start, end):
+            if event["id"] == event_id:
+                continue
+            begin = event["starts_at"]
+            finish = event["ends_at"]
+            zone = ZoneInfo(timezone_name)
+            event_start = (datetime.fromisoformat(begin).replace(tzinfo=zone).astimezone(timezone.utc)
+                           if len(begin) == 10 else parse_time(begin))
+            event_end = (datetime.fromisoformat(finish).replace(tzinfo=zone).astimezone(timezone.utc)
+                         if len(finish) == 10 else parse_time(finish))
+            if event_start < end and event_end > start:
+                return True
+        return False
+
+    def reschedule(self, resource, booking, start, end):
+        return self._request("PATCH", f"calendars/{quote(resource['calendar_id'], safe='')}/events/{booking['event_id']}", body={
+            "start": {"dateTime": start.isoformat(), "timeZone": resource["timezone"]},
+            "end": {"dateTime": end.isoformat(), "timeZone": resource["timezone"]}})
 
     def create(self, resource, booking):
         return self._request("POST", f"calendars/{quote(resource['calendar_id'], safe='')}/events", body={

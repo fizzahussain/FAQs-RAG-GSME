@@ -48,6 +48,19 @@ services:
         sync: false
       - key: GSME_CALENDAR_SERVICE_ACCOUNT_FILE
         sync: false
+      # Separate booking-notification sender; do not reuse Supabase Auth SMTP.
+      - key: GSME_NOTIFICATION_SMTP_HOST
+        sync: false
+      - key: GSME_NOTIFICATION_SMTP_PORT
+        value: "587"
+      - key: GSME_NOTIFICATION_SMTP_USERNAME
+        sync: false
+      - key: GSME_NOTIFICATION_SMTP_PASSWORD
+        sync: false
+      - key: GSME_NOTIFICATION_FROM_EMAIL
+        sync: false
+      - key: GSME_NOTIFICATION_FROM_NAME
+        value: GSME Muse
       # Optional alternative: upload the JSON key in this service's Render
       # Secret Files, then set GSME_CALENDAR_SERVICE_ACCOUNT_FILE to
       # /etc/secrets/google-calendar-service-account.json in the dashboard.

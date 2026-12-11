@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from gsme_rag.hosted.access import Principal
 from gsme_rag.hosted.app import create_hosted_app
-from gsme_rag.hosted.bookings import BookingService, BookingProposal, TimeWindow, ResourceInput
+from gsme_rag.hosted.bookings import BookingService, BookingProposal, BookingReschedule, TimeWindow, ResourceInput
 from gsme_rag.hosted.calendar_provider import GoogleCalendar, CalendarUnavailable
 from gsme_rag.hosted.identity import InvalidIdentity
 from gsme_rag.hosted.roles import CompanyRoles
@@ -34,6 +34,7 @@ class CalendarFixture:
         self.writes = 0
         self.fail_after_write = False
         self.external_busy = False
+        self.fail_after_reschedule = False
 
     def busy(self, calendar, start, end):
         return [(start, end)] if self.external_busy else []
@@ -54,6 +55,19 @@ class CalendarFixture:
 
     def cancel(self, calendar, event_id):
         self.events.pop(event_id, None)
+
+    def busy_except(self, calendar, start, end, event_id, timezone_name="UTC"):
+        return self.external_busy or any(e["id"] != event_id and
+            datetime.fromisoformat(e["start"]["dateTime"]) < end and
+            datetime.fromisoformat(e["end"]["dateTime"]) > start for e in self.events.values())
+
+    def reschedule(self, resource, row, start, end):
+        event = self.events[row["event_id"]]
+        event["start"]["dateTime"] = start.isoformat()
+        event["end"]["dateTime"] = end.isoformat()
+        if self.fail_after_reschedule:
+            raise CalendarUnavailable("Synthetic lost response")
+        return deepcopy(event)
 
 
 class MemoryBookingStore:
@@ -88,10 +102,13 @@ class MemoryBookingStore:
                 row = self.rows.get(key)
                 result = row if row and row["tenant_id"] == tenant and (len(values) == 2 or row["owner_subject"] == values[2]) else None
         elif sql.startswith("SELECT 1 FROM calendar_bookings"):
-            tenant, resource, end, start, exclude, _ = values
+            tenant, resource, end, start, _, _, exclude, _ = values
             result = next((r for r in self.rows.values() if r["tenant_id"] == tenant
-                and r["resource_id"] == resource and r["state"] in {"creating", "confirmed", "cancelling"}
-                and r["starts_at"] < end and r["ends_at"] > start and r["id"] != exclude), None)
+                and r["resource_id"] == resource and r["id"] != exclude and
+                ((r["state"] in {"creating", "confirmed", "cancelling", "rescheduling"}
+                  and r["starts_at"] < end and r["ends_at"] > start) or
+                 (r["state"] == "rescheduling" and r.get("reschedule_starts_at") < end
+                  and r.get("reschedule_ends_at") > start))), None)
         elif sql.startswith("INSERT INTO calendar_bookings"):
             keys = ("id", "tenant_id", "owner_subject", "resource_id", "title", "starts_at", "ends_at",
                     "expires_at", "idempotency_key", "request_sha256", "event_id", "requester_name", "requester_email")
@@ -101,9 +118,16 @@ class MemoryBookingStore:
             state = sql.split("state='")[1].split("'")[0]
             result = self.rows[values[-1]]
             result["state"] = state
+            if state == "rescheduling":
+                result["reschedule_starts_at"], result["reschedule_ends_at"] = values[:2]
+            elif "SET starts_at=%s" in sql:
+                result["starts_at"], result["ends_at"] = values[:2]
+                result["reschedule_starts_at"] = result["reschedule_ends_at"] = None
             if "reviewed_by=%s" in sql:
                 result["reviewed_by"] = values[0]
         elif sql.startswith("INSERT INTO company_action_audit"):
+            pass
+        elif sql.startswith("INSERT INTO booking_email_outbox"):
             pass
         else:
             raise AssertionError("Unsupported test SQL: " + sql)
@@ -254,12 +278,61 @@ class BookingUnitTests(LifecycleCases, TestCase):
             with self.assertRaises(HTTPException) as error:
                 action(self.owner, result["id"])
             self.assertEqual(error.exception.status_code, 403)
+        self.assertEqual(self.provider.writes, 0)
         self.store.roles[self.owner.subject] = "admin"
         for action in (self.service.approve, self.service.deny):
             with self.assertRaises(HTTPException) as error:
                 action(self.owner, result["id"])
             self.assertEqual(error.exception.status_code, 403)
-        self.assertEqual(self.provider.writes, 0)
+
+    def test_admin_reschedule_and_cancel_keep_owner_boundary(self):
+        booked = self.service.propose(self.owner, self.proposal())
+        self.approved(self.owner, booked["id"])
+        new_window = BookingReschedule(starts_at=self.now+timedelta(days=2),
+                                       ends_at=self.now+timedelta(days=2,hours=1),confirmed=True)
+        with self.assertRaises(HTTPException) as denied:
+            self.service.reschedule(self.owner, booked["id"], new_window)
+        self.assertEqual(denied.exception.status_code, 403)
+        changed = self.service.reschedule(self.reviewer, booked["id"], new_window)
+        self.assertEqual(changed["starts_at"], new_window.starts_at)
+        self.assertEqual(changed["state"], "confirmed")
+        self.assertEqual(self.service.cancel(self.reviewer, booked["id"], as_admin=True)["state"], "cancelled")
+        self.assertEqual(self.service.cancel(self.reviewer, booked["id"], as_admin=True)["state"], "cancelled")
+        self.assertFalse(self.provider.events)
+
+    def test_admin_reschedule_busy_and_lost_response_are_safe(self):
+        booked = self.service.propose(self.owner, self.proposal())
+        self.approved(self.owner, booked["id"])
+        window = BookingReschedule(starts_at=self.now+timedelta(days=2),
+                                   ends_at=self.now+timedelta(days=2,hours=1),confirmed=True)
+        self.provider.external_busy = True
+        with self.assertRaises(HTTPException) as busy:
+            self.service.reschedule(self.reviewer, booked["id"], window)
+        self.assertEqual(busy.exception.status_code, 409)
+        self.provider.external_busy = False
+        self.provider.fail_after_reschedule = True
+        with self.assertRaises(CalendarUnavailable):
+            self.service.reschedule(self.reviewer, booked["id"], window)
+        self.assertEqual(self.store.rows[booked["id"]]["state"], "rescheduling")
+        with self.assertRaises(HTTPException):
+            self.service.cancel(self.reviewer, booked["id"], as_admin=True)
+        self.provider.fail_after_reschedule = False
+        self.assertEqual(self.service.reschedule(self.reviewer, booked["id"], window)["state"], "confirmed")
+
+    def test_admin_can_abandon_unwritten_reschedule_only(self):
+        booked = self.service.propose(self.owner, self.proposal())
+        self.approved(self.owner, booked["id"])
+        row = self.store.rows[booked["id"]]
+        row["state"] = "rescheduling"
+        row["reschedule_starts_at"] = self.now + timedelta(days=2)
+        row["reschedule_ends_at"] = self.now + timedelta(days=2,hours=1)
+        self.assertEqual(self.service.abort_reschedule(self.reviewer, booked["id"])["state"], "confirmed")
+        row["state"] = "rescheduling"
+        row["reschedule_starts_at"] = self.now + timedelta(days=2)
+        row["reschedule_ends_at"] = self.now + timedelta(days=2,hours=1)
+        self.provider.reschedule(self.resource, row, row["reschedule_starts_at"],row["reschedule_ends_at"])
+        with self.assertRaises(CalendarUnavailable):
+            self.service.abort_reschedule(self.reviewer, booked["id"])
 
 
 TEST_DB = os.getenv("GSME_TEST_DATABASE_URL", "")
@@ -298,6 +371,8 @@ class CompanySecurityTests(TestCase):
                 TimeWindow(starts_at=start, ends_at=end)
         window = TimeWindow(starts_at="2030-01-01T12:00+05:00", ends_at="2030-01-01T13:00+05:00")
         self.assertEqual(window.starts_at.hour, 7)
+        with self.assertRaises(ValueError):
+            BookingReschedule(starts_at="2030-01-01T12:00+05:00",ends_at="2030-01-01T13:00+05:00",confirmed=False)
         with self.assertRaises(ValueError):
             ResourceInput(name="Calendar", calendar_id="primary", timezone="Asia/Karachi")
     def test_roles_are_server_owned_and_disabled_overrides_bootstrap(self):
@@ -376,12 +451,34 @@ class CompanySecurityTests(TestCase):
                 self.assertEqual(client.post(path, json={"confirmed":True}, headers={"Authorization":"Bearer verified"}).status_code, 403)
             self.assertEqual(client.get("/api/bookings/review").status_code, 401)
             self.assertEqual(client.get("/api/bookings/review", headers={"Authorization":"Bearer verified"}).status_code, 403)
+            self.assertEqual(client.get("/api/bookings/manage").status_code, 401)
+            self.assertEqual(client.get("/api/bookings/manage", headers={"Authorization":"Bearer verified"}).status_code, 403)
+            for action, payload in (("admin-cancel", {"confirmed":True}),
+                                    ("reschedule", {"starts_at":"2030-01-01T12:00Z",
+                                                    "ends_at":"2030-01-01T13:00Z","confirmed":True}),
+                                    ("reschedule/abort", {"confirmed":True})):
+                path = f"/api/bookings/{uuid4()}/{action}"
+                self.assertEqual(client.post(path, json=payload).status_code, 401)
+                self.assertEqual(client.post(path, json=payload, headers={"Authorization":"Bearer verified"}).status_code, 403)
 
     def test_google_availability_errors_do_not_become_free_slots(self):
         provider = GoogleCalendar()
         with patch.object(provider, "_request", return_value={"calendars":{"cal":{"errors":[{"reason":"notFound"}]}}}):
             with self.assertRaises(CalendarUnavailable):
                 provider.busy("cal", datetime.now(timezone.utc), datetime.now(timezone.utc)+timedelta(hours=1))
+
+    def test_google_reschedule_ignores_own_event_but_blocks_other_events(self):
+        provider = GoogleCalendar()
+        start = datetime(2030, 1, 2, 12, tzinfo=timezone.utc)
+        end = start + timedelta(hours=1)
+        own = {"id":"own", "starts_at":"2030-01-02T12:00:00Z", "ends_at":"2030-01-02T13:00:00Z"}
+        with patch.object(provider, "events", return_value=[own]):
+            self.assertFalse(provider.busy_except("cal", start, end, "own"))
+        with patch.object(provider, "events", return_value=[own, {**own, "id":"other"}]):
+            self.assertTrue(provider.busy_except("cal", start, end, "own"))
+        with patch.object(provider, "events", side_effect=CalendarUnavailable("unavailable")):
+            with self.assertRaises(CalendarUnavailable):
+                provider.busy_except("cal", start, end, "own")
 
     def test_google_refresh_is_cached_and_invalid_credentials_fail_closed(self):
         provider = GoogleCalendar()

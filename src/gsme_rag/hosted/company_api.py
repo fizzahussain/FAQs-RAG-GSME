@@ -20,11 +20,13 @@ from gsme_rag.schedules.sync import enabled as muse_sync_enabled
 from .admin_boundary import trusted_admin_origin
 from .bookings import (
     BookingProposal,
+    BookingReschedule,
     BookingService,
     ResourceInput,
     TimeWindow,
     public_booking,
 )
+from .booking_email import BookingEmailOutbox
 from .identity import IdentityUnavailable, InvalidIdentity
 from .roles import CompanyRoles
 from .sessions import (
@@ -330,7 +332,7 @@ def company_router(store, tenant, identity, provider, auth, rate, origin, guest_
                                           (tenant,)).fetchall()}
 
     @router.get("/admin/records", tags=["Company administration"])
-    def admin_records(dataset: Literal["bookings", "calendars", "members", "audit"],
+    def admin_records(dataset: Literal["bookings", "calendars", "members", "audit", "notifications", "cache"],
                       limit: int = Query(25, ge=1, le=100), principal=Depends(admin)):
         # Fixed, tenant-scoped reads keep the browser out of the SQL executor.
         queries = {
@@ -343,6 +345,11 @@ def company_router(store, tenant, identity, provider, auth, rate, origin, guest_
                 WHERE tenant_id=%s ORDER BY updated_at DESC LIMIT %s""",
             "audit": """SELECT actor_subject, action, target_id, created_at FROM company_action_audit
                 WHERE tenant_id=%s ORDER BY created_at DESC LIMIT %s""",
+            "notifications": """SELECT booking_id,event_kind,recipient,attempts,delivered_at,next_attempt_at,created_at
+                FROM booking_email_outbox WHERE tenant_id=%s ORDER BY created_at DESC LIMIT %s""",
+            "cache": """SELECT left(cache_key,16) AS cache_key_prefix,expires_at
+                FROM hosted_public_answer_cache WHERE tenant_id=%s AND expires_at>now()
+                ORDER BY expires_at DESC LIMIT %s""",
         }
         with store.connect() as db:
             rows = db.execute(queries[dataset], (tenant, limit)).fetchall()
@@ -357,7 +364,8 @@ def company_router(store, tenant, identity, provider, auth, rate, origin, guest_
     @router.get("/calendar/resources", tags=["Calendar lookup"])
     def resources(principal=Depends(booking_reader)):
         with store.connect() as db:
-            return {"enabled": provider.enabled, "resources": db.execute(
+            return {"enabled": provider.enabled, "notifications_enabled": BookingEmailOutbox(store,tenant).enabled,
+                    "resources": db.execute(
                 "SELECT id,name,timezone FROM booking_resources WHERE tenant_id=%s AND active ORDER BY name LIMIT 100",
                 (tenant,)).fetchall()}
 
@@ -392,6 +400,34 @@ def company_router(store, tenant, identity, provider, auth, rate, origin, guest_
         return {"bookings": [{**public_booking(row), "requester_name":row.get("requester_name"),
                               "requester_email":row.get("requester_email"),
                               "guest_contact":row["owner_subject"].startswith("guest:")} for row in rows]}
+
+    @router.get("/bookings/manage", tags=["Calendar administration"])
+    def manage_bookings(principal=Depends(admin)):
+        with store.connect() as db:
+            rows = db.execute("""SELECT * FROM calendar_bookings WHERE tenant_id=%s
+                AND state IN ('confirmed','rescheduling','cancelling')
+                AND (ends_at>=now() OR state IN ('rescheduling','cancelling'))
+                ORDER BY starts_at ASC LIMIT 100""", (tenant,)).fetchall()
+        return {"bookings": [{**public_booking(row), "requester_name": row.get("requester_name"),
+                              "requester_email": row.get("requester_email"),
+                              "reschedule_starts_at": row.get("reschedule_starts_at"),
+                              "reschedule_ends_at": row.get("reschedule_ends_at"),
+                              "guest_contact": row["owner_subject"].startswith("guest:")} for row in rows]}
+
+    @router.post("/bookings/{booking_id}/reschedule", tags=["Calendar administration"])
+    def reschedule(booking_id: UUID, body: BookingReschedule, principal=Depends(admin)):
+        rate("booking-review:" + principal.subject, 20)
+        return bookings.reschedule(principal, booking_id, body)
+
+    @router.post("/bookings/{booking_id}/reschedule/abort", tags=["Calendar administration"])
+    def abort_reschedule(booking_id: UUID, body: Confirmation, principal=Depends(admin)):
+        rate("booking-review:" + principal.subject, 20)
+        return bookings.abort_reschedule(principal, booking_id)
+
+    @router.post("/bookings/{booking_id}/admin-cancel", tags=["Calendar administration"])
+    def admin_cancel(booking_id: UUID, body: Confirmation, principal=Depends(admin)):
+        rate("booking-review:" + principal.subject, 20)
+        return bookings.cancel(principal, booking_id, as_admin=True)
 
     @router.post("/bookings/{booking_id}/approve", tags=["Booking approval"])
     def approve(booking_id: UUID, body: Confirmation, principal=Depends(admin)):
