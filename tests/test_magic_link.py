@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 from gsme_rag.hosted.access import Principal
 from gsme_rag.hosted.app import HostedSettings, create_hosted_app
 from gsme_rag.hosted.identity import IdentityUnavailable, InvalidIdentity
-from gsme_rag.hosted.supabase import SignInRateLimited, SupabaseAuth
+from gsme_rag.hosted.supabase import PasswordPolicyError, SignInRateLimited, SupabaseAuth
 from gsme_rag.storage.config import Settings
 
 ORIGIN = "https://muse.example.test"
@@ -118,6 +118,107 @@ class MagicLinkSessionTests(TestCase):
     def login(self):
         self.assertEqual(self.request_link().status_code, 200)
         return self.client.get("/api/auth/callback?code=single-use-code")
+
+    def test_password_signup_sends_confirmation_and_waits_for_verification(self):
+        body = {"email": "new@example.test", "password": "synthetic-password-123"}
+        self.assertEqual(self.client.post("/api/auth/signup", json=body).status_code, 403)
+        self.assertEqual(self.client.post("/api/auth/signup", json={**body, "password": "short"},
+                                          headers=HEADERS).status_code, 422)
+        response = self.client.post("/api/auth/signup", json=body, headers=HEADERS)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("verify", response.json()["message"])
+        self.assertFalse(self.store.sessions)
+        verifier = self.client.cookies.get("__Host-gsme_pkce")
+        challenge = urlsafe_b64encode(sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        self.auth.sign_up_password.assert_called_once_with(
+            body["email"], body["password"], ORIGIN + "/api/auth/callback", challenge)
+
+    def test_confirmation_token_hash_creates_session_and_member_without_pkce_cookie(self):
+        self.store.roles.clear()
+        self.auth.verify_token_hash.return_value = Principal(self.subject)
+        response = self.client.get("/api/auth/callback?token_hash=" + "a" * 48 + "&type=email")
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.headers["location"], "/#auth_success=verified")
+        self.auth.verify_token_hash.assert_called_once_with("a" * 48, "email")
+        self.assertEqual(self.store.roles[self.subject], "member")
+        self.assertTrue(self.client.get("/api/auth/session").json()["signed_in"])
+        self.auth.sign_in_password.return_value = Principal(self.subject)
+        signed_in = self.client.post("/api/auth/password/signin", headers=HEADERS,
+                                     json={"email": "new@example.test", "password": "synthetic-password-123"})
+        self.assertEqual(signed_in.status_code, 200)
+        self.assertEqual(signed_in.json()["role"], "member")
+        self.assertEqual(len(self.store.roles), 1)
+
+    def test_recovery_link_opens_password_setup_and_resend_is_separate(self):
+        resend = self.client.post("/api/auth/resend-confirmation", headers=HEADERS,
+                                  json={"email": "new@example.test"})
+        self.assertEqual(resend.status_code, 200)
+        self.auth.resend_confirmation.assert_called_once_with("new@example.test", ORIGIN + "/api/auth/callback")
+        recover = self.client.post("/api/auth/password/recover", headers=HEADERS,
+                                   json={"email": "new@example.test"})
+        self.assertEqual(recover.status_code, 200)
+        self.auth.recover_password.assert_called_once_with("new@example.test", ORIGIN + "/api/auth/callback")
+        self.auth.verify_token_hash.return_value = Principal(self.subject)
+        callback = self.client.get("/api/auth/callback?token_hash=" + "b" * 48 + "&type=recovery")
+        self.assertEqual(callback.headers["location"], "/#auth_success=password_reset")
+        self.auth.bind_password_setup.assert_called_once()
+        self.assertEqual(self.client.post("/api/auth/password/setup", headers=HEADERS,
+                                          json={"password": "synthetic-new-password"}).status_code, 200)
+
+    def test_invalid_expired_and_reused_hashes_fail_without_new_session(self):
+        for query in ("token_hash=short&type=email", "token_hash=" + "a" * 48 + "&type=invite",
+                      "token_hash=" + "a" * 48 + "&type=email&code=also-present"):
+            response = self.client.get("/api/auth/callback?" + query)
+            self.assertEqual(response.headers["location"], "/#auth_error=invalid_link")
+        self.auth.verify_token_hash.assert_not_called()
+        self.auth.verify_token_hash.side_effect = InvalidIdentity("already used or expired")
+        response = self.client.get("/api/auth/callback?token_hash=" + "a" * 48 + "&type=email")
+        self.assertEqual(response.headers["location"], "/#auth_error=invalid_link")
+        self.assertFalse(self.store.sessions)
+
+    def test_repeated_confirmation_does_not_replace_existing_session(self):
+        self.auth.verify_token_hash.return_value = Principal(self.subject)
+        url = "/api/auth/callback?token_hash=" + "d" * 48 + "&type=email"
+        self.assertEqual(self.client.get(url).headers["location"], "/#auth_success=verified")
+        existing = self.client.cookies.get("__Host-gsme_company")
+        self.auth.verify_token_hash.side_effect = InvalidIdentity("already used")
+        self.assertEqual(self.client.get(url).headers["location"], "/#auth_error=invalid_link")
+        self.assertEqual(self.client.cookies.get("__Host-gsme_company"), existing)
+        self.assertTrue(self.client.get("/api/auth/session").json()["signed_in"])
+
+    def test_signup_and_resend_rate_limits_are_reported_without_user_creation(self):
+        self.auth.sign_up_password.side_effect = SignInRateLimited(120)
+        response = self.client.post("/api/auth/signup", headers=HEADERS,
+                                    json={"email": "new@example.test", "password": "synthetic-password-123"})
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.headers["retry-after"], "120")
+        self.assertFalse(self.store.sessions)
+        self.auth.resend_confirmation.side_effect = SignInRateLimited(90)
+        response = self.client.post("/api/auth/resend-confirmation", headers=HEADERS,
+                                    json={"email": "new@example.test"})
+        self.assertEqual(response.status_code, 429)
+
+    def test_weak_password_has_actionable_error(self):
+        self.auth.sign_up_password.side_effect = PasswordPolicyError("weak password")
+        response = self.client.post("/api/auth/signup", headers=HEADERS,
+                                    json={"email": "new@example.test", "password": "synthetic-password-123"})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("stronger password", response.json()["detail"])
+        self.auth.sign_up_password.side_effect = None
+        self.login()
+        self.auth.set_password.side_effect = PasswordPolicyError("weak password")
+        setup = self.client.post("/api/auth/password/setup", headers=HEADERS,
+                                 json={"password": "synthetic-new-password"})
+        self.assertEqual(setup.status_code, 400)
+        self.assertIn("fresh reset link", setup.json()["detail"])
+
+    def test_email_domain_does_not_grant_admin_at_confirmation(self):
+        self.store.roles.clear()
+        self.auth.verify_token_hash.return_value = Principal(self.subject)
+        with patch.dict(os.environ, {"GSME_COMPANY_ADMIN_SUBJECTS": "supabase:" + str(uuid4())}):
+            response = self.client.get("/api/auth/callback?token_hash=" + "c" * 48 + "&type=email")
+            self.assertEqual(response.headers["location"], "/#auth_success=verified")
+            self.assertEqual(self.client.get("/api/auth/session").json()["role"], "member")
 
     def test_session_status_survives_application_recreation(self):
         self.assertFalse(
@@ -582,6 +683,62 @@ class SupabaseTransportTests(TestCase):
                 "https://example.supabase.co/auth/v1/otp",
             ),
         )
+
+    def test_signup_resend_and_recovery_use_matching_supabase_endpoints(self):
+        with patch.object(self.auth, "_request", return_value={}) as request:
+            self.auth.sign_up_password("new@example.test", "synthetic-password-123", ORIGIN + "/api/auth/callback", "challenge")
+            args, kwargs = request.call_args
+            self.assertEqual(args, ("POST", "signup?redirect_to=" + ORIGIN.replace(":", "%3A").replace("/", "%2F") + "%2Fapi%2Fauth%2Fcallback"))
+            self.assertEqual(kwargs["body"]["password"], "synthetic-password-123")
+            self.assertEqual(kwargs["body"]["code_challenge_method"], "s256")
+            self.auth.resend_confirmation("new@example.test", ORIGIN + "/api/auth/callback")
+            self.assertEqual(request.call_args.args[0], "POST")
+            self.assertTrue(request.call_args.args[1].startswith("resend?"))
+            self.assertEqual(request.call_args.kwargs["body"]["type"], "signup")
+            self.auth.recover_password("new@example.test", ORIGIN + "/api/auth/callback")
+            self.assertTrue(request.call_args.args[1].startswith("recover?"))
+
+    def test_token_hash_verification_rechecks_confirmed_user_and_supports_password_setup(self):
+        uid = str(uuid4())
+        principal = Principal("supabase:" + uid)
+        with patch.object(self.auth, "_request", side_effect=[
+            {"access_token": "synthetic-token", "user": {"id": "forged"}},
+            {"id": uid, "email_confirmed_at": "now"},
+        ]) as request:
+            self.assertEqual(self.auth.verify_token_hash("synthetic-hash", "email"), principal)
+            self.assertEqual(request.call_args_list[0].args, ("POST", "verify"))
+            self.assertEqual(request.call_args_list[0].kwargs["body"],
+                             {"token_hash": "synthetic-hash", "type": "email"})
+        self.auth.bind_password_setup(principal, "opaque-session")
+        with patch.object(self.auth, "_request", side_effect=[
+            {"id": uid, "email_confirmed_at": "now"}, {},
+        ]) as request:
+            self.auth.set_password(principal, "synthetic-new-password", "opaque-session")
+            self.assertEqual(request.call_args.args, ("PUT", "user"))
+            self.assertEqual(request.call_args.kwargs["body"], {"password": "synthetic-new-password"})
+        with self.assertRaises(InvalidIdentity):
+            self.auth.verify_token_hash("synthetic-hash", "invite")
+
+    def test_unconfirmed_password_login_is_rejected(self):
+        with patch.object(self.auth, "_request", side_effect=[
+            {"access_token": "synthetic-token"}, {"id": str(uuid4())},
+        ]):
+            with self.assertRaises(InvalidIdentity):
+                self.auth.sign_in_password("new@example.test", "synthetic-password-123")
+
+    def test_supabase_password_policy_error_is_not_misclassified_as_expired_link(self):
+        with patch("httpx.Client") as client:
+            client.return_value.__enter__.return_value.request.return_value = self.response(
+                422, {"code": "weak_password"})
+            with self.assertRaises(PasswordPolicyError):
+                self.auth._request("PUT", "user", token="synthetic", body={"password": "synthetic"})
+
+    def test_supabase_email_rate_limit_code_preserves_cooldown(self):
+        with patch("httpx.Client") as client:
+            client.return_value.__enter__.return_value.request.return_value = self.response(
+                400, {"code": "over_email_send_rate_limit"})
+            with self.assertRaises(SignInRateLimited):
+                self.auth._request("POST", "resend", body={"email": "new@example.test", "type": "signup"})
 
     def test_http_errors_and_redirects_are_classified(self):
         for status, exception in (

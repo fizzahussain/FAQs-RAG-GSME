@@ -12,9 +12,9 @@ The Supabase project's public table editor can appear empty even when Auth users
 ## Set up a staff account
 
 1. In Supabase Dashboard, enable public email sign-up and email confirmation. Confirm that `GSME_SUPABASE_URL` and `GSME_SUPABASE_PUBLISHABLE_KEY` on the Render core point to this same project. Configure custom SMTP for reliable delivery to personal and company addresses.
-2. Anyone can enter an email in the app and create an account by verifying the link in that same browser. Verified new accounts are provisioned as ordinary `member` users, who can use member features and manage their own uploads. A GSME email does not grant additional access.
+2. Anyone can choose an email and password in the app, then confirm the email. Verified new accounts are provisioned as ordinary `member` users. A GSME email does not grant additional access. The confirmation template must link to the app callback with a token hash; see the setup guide.
 3. Set the designated first administrator with `GSME_COMPANY_ADMIN_SUBJECTS=supabase:<verified-Auth-UUID>` on the core. That owner can grant Admin to other accounts. Other admins can manage users' ordinary roles, but cannot promote another admin. Email domains never grant Admin. Setting a role to `disabled` revokes app access.
-4. In **Account & password**, a user can set a password after following a fresh verified email link. Passwords are stored only by Supabase Auth.
+4. Existing passwordless users can request a sign-in link or password recovery email, then set a password in **Account & password** within five minutes. Passwords are stored only by Supabase Auth.
 
 For an existing app session to be rechecked against the current Supabase user record every five minutes, add `GSME_SUPABASE_SERVICE_ROLE_KEY` to the **core service's** private Render environment. Obtain it from the same Supabase project. Keep this key only on the core service; it grants broad Auth administration rights. Rechecks deny removed, unconfirmed, anonymous, or banned users. A temporary Supabase outage blocks protected requests until the check succeeds. If this key is absent, sign-ins are still verified by Supabase, but later requests use the Render session record and the company role check.
 

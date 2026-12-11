@@ -354,7 +354,7 @@ class CompanySecurityTests(TestCase):
                     auth.principal("token")
         with patch.object(auth, "_request") as request:
             auth.send_link("invited@example.test", "https://muse.example/api/auth/callback", "challenge")
-            self.assertTrue(request.call_args.kwargs["body"]["create_user"])
+            self.assertFalse(request.call_args.kwargs["body"]["create_user"])
 
     def test_guest_and_viewer_cannot_execute_booking_commands(self):
         store, db = Mock(), MagicMock()

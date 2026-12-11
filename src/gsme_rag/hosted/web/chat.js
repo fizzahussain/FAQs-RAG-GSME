@@ -226,6 +226,10 @@ async function api(path, options = {}) {
     let body; try { body = await response.json(); } catch {}
     const reference = response.headers.get("X-GSME-Request-ID");
     let detail = typeof body?.detail === "string" ? body.detail : `Request failed (${response.status})`;
+    if (response.status === 429) {
+      const wait = Number(response.headers.get("Retry-After"));
+      if (Number.isFinite(wait) && wait > 0) detail += ` Please wait about ${Math.ceil(wait / 60)} minute${wait > 60 ? "s" : ""} before trying again.`;
+    }
     if (response.status === 404 && detail === "Not Found" && options.method === "DELETE")
       detail = "The running server does not have this delete route. Stop and restart the chatbot, then refresh this page.";
     if (response.status === 404 && path === "chat/stream")
@@ -376,7 +380,8 @@ function clearPrivateState() {
   $("booking-updates").textContent="";
   $("meeting-resource").replaceChildren(); $("meeting-form").reset();
   $("account-dialog").close(); $("password-setup-form").reset(); $("password-signin-form").reset();
-  $("company-signin-form").reset(); $("company-signin-notice").textContent = "";
+  $("company-signin-form").reset(); $("company-signup-form").reset(); $("password-recover-form").reset();
+  $("company-signin-notice").textContent = "";
   $("meeting-summary").textContent = ""; $("meetings-notice").textContent = "";
   $("meeting-proposal").hidden = true; $("admin-portal-link").hidden = true;
   $("meetings-dialog").close(); $("company-signin").close();
@@ -967,13 +972,43 @@ $("meeting-form").onsubmit = async event => {
   finally { button.disabled = false; }
 };
 $("confirm-meeting").onclick = () => confirmPendingMeeting().catch(error => { $("meetings-notice").textContent = error.message; });
-$("close-company-signin").onclick = () => $("company-signin").close();
+$("close-company-signin").onclick = () => {
+  $("company-signup-form").reset(); $("password-signin-form").reset();
+  $("company-signin").close();
+};
 $("company-signin-form").onsubmit = async event => {
   event.preventDefault(); const button = event.submitter; button.disabled = true;
   try {
     const result = await companyJson("auth/link", {email:$("company-email").value.trim()});
     $("company-signin-notice").textContent = result.message;
   } catch (error) { $("company-signin-notice").textContent = error.message; }
+  finally { button.disabled = false; }
+};
+
+$("company-signup-form").onsubmit = async event => {
+  event.preventDefault();
+  if ($("signup-password").value !== $("signup-repeat-password").value) {
+    $("company-signin-notice").textContent = "The passwords do not match."; return;
+  }
+  const button = event.submitter; button.disabled = true;
+  try {
+    const result = await companyJson("auth/signup", {email:$("signup-email").value.trim(),password:$("signup-password").value});
+    $("company-signin-notice").textContent = result.message;
+  } catch (error) { $("company-signin-notice").textContent = error.message; }
+  finally { $("signup-password").value = $("signup-repeat-password").value = ""; button.disabled = false; }
+};
+$("resend-confirmation").onclick = async event => {
+  const email = $("signup-email").value.trim();
+  if (!$("signup-email").checkValidity() || !email) { $("company-signin-notice").textContent = "Enter your email address above first."; return; }
+  const button = event.currentTarget; button.disabled = true;
+  try { const result = await companyJson("auth/resend-confirmation", {email}); $("company-signin-notice").textContent = result.message; }
+  catch (error) { $("company-signin-notice").textContent = error.message; }
+  finally { button.disabled = false; }
+};
+$("password-recover-form").onsubmit = async event => {
+  event.preventDefault(); const button = event.submitter; button.disabled = true;
+  try { const result = await companyJson("auth/password/recover", {email:$("recover-email").value.trim()}); $("company-signin-notice").textContent = result.message; }
+  catch (error) { $("company-signin-notice").textContent = error.message; }
   finally { button.disabled = false; }
 };
 
@@ -994,13 +1029,27 @@ $("company-signin-form").onsubmit = async event => {
       const errors = {
         membership: "Your account has no company access. Ask the administrator to assign your Supabase user ID a company role.",
         unavailable: "Sign-in service temporarily unavailable. Try signing in again later.",
-        session: "Company sign-in could not save a session. Try again later with a new link.",
-        invalid_link: "This sign-in link is invalid, expired, already used, or was opened in another browser. Request a new link here and open the newest email in this browser."
+        session: "Your email may be verified, but we could not save your session. Try signing in with your password; if that fails, request a new link.",
+        invalid_link: "This email link is invalid, expired or already used. Request a new confirmation or password reset link. For older sign-in links, use the same browser."
       };
       $("notice").textContent = errors[authError] || errors.invalid_link;
       $("company-signin-notice").textContent = $("notice").textContent;
       $("company-signin").showModal();
-    } else if (authReturn.has("auth_success")) $("notice").textContent = "Signed in. Your private documents and meetings are available.";
+    } else if (authReturn.has("auth_success")) {
+      const outcome = authReturn.get("auth_success");
+      if (!companySignedIn) {
+        $("notice").textContent = "Email verified. Please sign in with your email and password to continue.";
+        $("company-signin-notice").textContent = $("notice").textContent;
+        $("company-signin").showModal();
+      } else if (outcome === "password_reset") {
+        $("notice").textContent = "Email verified. Set your new password now.";
+        $("account-notice").textContent = $("notice").textContent;
+        $("password-setup-options").open = true;
+        $("account-dialog").showModal();
+      } else {
+        $("notice").textContent = "Email verified successfully. You are signed in.";
+      }
+    }
   } catch (error) { showError(error); }
 })();
 

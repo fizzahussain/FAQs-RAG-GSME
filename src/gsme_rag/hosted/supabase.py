@@ -22,6 +22,10 @@ class SignInRateLimited(IdentityUnavailable):
         super().__init__("Email sign-in limit reached. Wait before requesting another link.")
 
 
+class PasswordPolicyError(InvalidIdentity):
+    """Supabase rejected a new password under its project policy."""
+
+
 class SupabaseAuth:
     def __init__(self):
         self._recent_tokens, self._token_lock = {}, Lock()
@@ -55,13 +59,19 @@ class SupabaseAuth:
             if 300 <= result.status_code < 400:
                 raise IdentityUnavailable("Unexpected sign-in service redirect")
             if result.status_code >= 400:
+                code = ""
+                try:
+                    error_body = result.json()
+                    if isinstance(error_body, dict):
+                        code = error_body.get("error_code") or error_body.get("code", "")
+                except ValueError:
+                    pass
+                if code in {"over_email_send_rate_limit", "over_request_rate_limit"}:
+                    raise SignInRateLimited(3600)
+                if code in {"weak_password", "same_password"} and (path.startswith("signup") or path == "user"):
+                    raise PasswordPolicyError("Choose a stronger password that meets the account requirements and differs from your old password")
                 if path.startswith("otp"):
                     # Do not disclose whether a particular email exists.
-                    try:
-                        error_body = result.json()
-                        code = error_body.get("error_code") or error_body.get("code", "")
-                    except (ValueError, AttributeError):
-                        code = ""
                     if code in {"email_address_not_authorized", "email_provider_disabled", "captcha_failed"}:
                         raise IdentityUnavailable("Email sign-in configuration needs operator attention")
                 raise InvalidIdentity("Sign-in could not be verified")
@@ -117,23 +127,40 @@ class SupabaseAuth:
             raise InvalidIdentity("Company account is no longer active")
 
     def send_link(self, email, redirect, challenge):
-        # Supabase creates an account for a new address; access still requires
-        # this email-verification callback and a server-owned application role.
+        # Existing passwordless accounts can still get a link to set a password.
+        # New accounts must use the password signup form instead.
         try:
             self._request("POST", "otp?" + urlencode({"redirect_to": redirect}),
-                          body={"email": email, "create_user": True,
+                          body={"email": email, "create_user": False,
                                 "code_challenge": challenge, "code_challenge_method": "s256"})
         except InvalidIdentity:
             # Keep the public response identical for addresses Auth cannot use.
             return
 
-    def exchange(self, code, verifier):
-        result = self._request("POST", "token?grant_type=pkce",
-                               body={"auth_code": code, "code_verifier": verifier})
+    def sign_up_password(self, email, password, redirect, challenge):
+        return self._request("POST", "signup?" + urlencode({"redirect_to": redirect}),
+                             body={"email": email, "password": password,
+                                   "code_challenge": challenge, "code_challenge_method": "s256"})
+
+    def resend_confirmation(self, email, redirect):
+        try:
+            self._request("POST", "resend?" + urlencode({"redirect_to": redirect}),
+                          body={"email": email, "type": "signup"})
+        except InvalidIdentity:
+            # The public response must not disclose whether this address exists.
+            return
+
+    def recover_password(self, email, redirect):
+        try:
+            self._request("POST", "recover?" + urlencode({"redirect_to": redirect}),
+                          body={"email": email})
+        except InvalidIdentity:
+            return
+
+    def _verified_principal(self, result):
         token = result.get("access_token")
         if not token:
-            raise InvalidIdentity("Sign-in link expired or invalid")
-        # Never trust the user object or metadata returned by the browser.
+            raise InvalidIdentity("Email link expired or invalid")
         principal = self.principal(token)
         with self._token_lock:
             now = time.monotonic()
@@ -142,6 +169,18 @@ class SupabaseAuth:
                 self._recent_tokens.pop(next(iter(self._recent_tokens)))
             self._recent_tokens[principal.subject] = (now + 300, token)
         return principal
+
+    def verify_token_hash(self, token_hash, link_type):
+        if link_type not in {"email", "recovery"}:
+            raise InvalidIdentity("Unsupported email link")
+        result = self._request("POST", "verify", body={"token_hash": token_hash,
+                                                       "type": link_type})
+        return self._verified_principal(result)
+
+    def exchange(self, code, verifier):
+        result = self._request("POST", "token?grant_type=pkce",
+                               body={"auth_code": code, "code_verifier": verifier})
+        return self._verified_principal(result)
 
 
     def sign_in_password(self, email, password):
