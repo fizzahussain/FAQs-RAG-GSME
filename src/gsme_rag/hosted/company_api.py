@@ -291,7 +291,7 @@ def company_router(store, tenant, identity, provider, auth, rate, origin, guest_
         except InvalidIdentity:
             raise HTTPException(409,"Use a new sign-in link, then set your password within five minutes.") from None
         except IdentityUnavailable:
-            raise HTTPException(503,"Password setup is unavailable. Check Supabase password requirements or try a new sign-in link.") from None
+            raise HTTPException(503,"The password change was not confirmed. Request a fresh reset link before trying again.") from None
         return {"message":"Password saved. You can now sign in with your email and password."}
 
     @router.post("/auth/logout", tags=["Company sign-in"])

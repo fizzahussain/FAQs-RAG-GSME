@@ -165,6 +165,63 @@ class MagicLinkSessionTests(TestCase):
         self.assertEqual(self.client.post("/api/auth/password/setup", headers=HEADERS,
                                           json={"password": "synthetic-new-password"}).status_code, 200)
 
+    def test_recovery_to_password_login_uses_one_auth_project_and_creates_session(self):
+        uid = str(uuid4())
+        email = "recovered@example.test"
+        state = {"password": "old-synthetic-password"}
+        self.store.roles.clear()
+        with patch.dict(os.environ, {"GSME_SUPABASE_URL": "https://example.supabase.co",
+                                  "GSME_SUPABASE_PUBLISHABLE_KEY": "synthetic"}):
+            auth = SupabaseAuth()
+
+        def fake_request(method, path, *, token=None, body=None):
+            if (method, path) == ("POST", "verify"):
+                self.assertEqual(body, {"token_hash": "b" * 48, "type": "recovery"})
+                return {"access_token": "recovery-token"}
+            if (method, path) == ("GET", "user"):
+                self.assertIn(token, {"recovery-token", "password-token"})
+                return {"id": uid, "email_confirmed_at": "verified", "email": email}
+            if (method, path) == ("PUT", "user"):
+                self.assertEqual(token, "recovery-token")
+                state["password"] = body["password"]
+                return {"id": uid, "email_confirmed_at": "verified", "email": email}
+            if (method, path) == ("POST", "token?grant_type=password"):
+                if body != {"email": email, "password": state["password"]}:
+                    raise InvalidIdentity("invalid credentials")
+                return {"access_token": "password-token"}
+            raise AssertionError((method, path))
+
+        with patch.object(auth, "_request", side_effect=fake_request):
+            app = create_hosted_app(
+                Settings("unused", "unused", Path("data")),
+                hosted=HostedSettings(origin=ORIGIN, guest_uploads=False),
+                store=self.store, supabase_auth=auth, auto_worker=False,
+            )
+            with TestClient(app, base_url=ORIGIN, follow_redirects=False) as recovery_client:
+                callback = recovery_client.get("/api/auth/callback?token_hash=" + "b" * 48 + "&type=recovery")
+                self.assertEqual(callback.headers["location"], "/#auth_success=password_reset")
+                self.assertEqual(self.store.roles["supabase:" + uid], "member")
+                saved = recovery_client.post("/api/auth/password/setup", headers=HEADERS,
+                                             json={"password": "new-synthetic-password-123"})
+                self.assertEqual(saved.status_code, 200)
+                self.assertIn("Password saved", saved.json()["message"])
+            # A fresh browser has no recovery cookie; password login must stand alone.
+            with TestClient(app, base_url=ORIGIN, follow_redirects=False) as fresh_client:
+                signed_in = fresh_client.post("/api/auth/password/signin", headers=HEADERS,
+                                              json={"email": email, "password": "new-synthetic-password-123"})
+                self.assertEqual(signed_in.status_code, 200)
+                self.assertEqual(signed_in.json()["role"], "member")
+                self.assertTrue(fresh_client.get("/api/auth/session").json()["signed_in"])
+
+    def test_failed_password_update_never_claims_success(self):
+        self.login()
+        self.auth.set_password.side_effect = IdentityUnavailable("upstream did not confirm")
+        result = self.client.post("/api/auth/password/setup", headers=HEADERS,
+                                  json={"password": "new-synthetic-password-123"})
+        self.assertEqual(result.status_code, 503)
+        self.assertNotIn("saved", result.json()["detail"].lower())
+        self.assertIn("fresh reset link", result.json()["detail"])
+
     def test_invalid_expired_and_reused_hashes_fail_without_new_session(self):
         for query in ("token_hash=short&type=email", "token_hash=" + "a" * 48 + "&type=invite",
                       "token_hash=" + "a" * 48 + "&type=email&code=also-present"):
@@ -711,13 +768,35 @@ class SupabaseTransportTests(TestCase):
                              {"token_hash": "synthetic-hash", "type": "email"})
         self.auth.bind_password_setup(principal, "opaque-session")
         with patch.object(self.auth, "_request", side_effect=[
-            {"id": uid, "email_confirmed_at": "now"}, {},
+            {"id": uid, "email_confirmed_at": "now"},
+            {"id": uid, "email_confirmed_at": "now"},
         ]) as request:
             self.auth.set_password(principal, "synthetic-new-password", "opaque-session")
             self.assertEqual(request.call_args.args, ("PUT", "user"))
             self.assertEqual(request.call_args.kwargs["body"], {"password": "synthetic-new-password"})
         with self.assertRaises(InvalidIdentity):
             self.auth.verify_token_hash("synthetic-hash", "invite")
+
+    def test_password_update_requires_verified_matching_supabase_user_response(self):
+        uid = str(uuid4())
+        principal = Principal("supabase:" + uid)
+        for result in ({}, {"id": str(uuid4()), "email_confirmed_at": "now"},
+                       {"id": uid}, {"id": uid, "email_confirmed_at": "now", "is_anonymous": True}):
+            with self.subTest(result=result):
+                with patch.object(self.auth, "_request", side_effect=[
+                    {"access_token": "synthetic-recovery-token"},
+                    {"id": uid, "email_confirmed_at": "now"},
+                ]):
+                    self.assertEqual(self.auth.verify_token_hash("synthetic-hash", "recovery"), principal)
+                self.auth.bind_password_setup(principal, "opaque-session")
+                with patch.object(self.auth, "_request", side_effect=[
+                    {"id": uid, "email_confirmed_at": "now"}, result,
+                ]):
+                    with self.assertRaises(IdentityUnavailable):
+                        self.auth.set_password(principal, "synthetic-new-password", "opaque-session")
+                # Failed or unconfirmed updates do not leave a reusable reset proof.
+                with self.assertRaises(InvalidIdentity):
+                    self.auth.set_password(principal, "synthetic-new-password", "opaque-session")
 
     def test_unconfirmed_password_login_is_rejected(self):
         with patch.object(self.auth, "_request", side_effect=[
@@ -868,7 +947,7 @@ class SupabaseTransportTests(TestCase):
 
         with (
             patch.object(self.auth, "principal", return_value=principal),
-            patch.object(self.auth, "_request") as request,
+            patch.object(self.auth, "_request", return_value={"id": uid, "email_confirmed_at": "now"}) as request,
         ):
             self.auth.set_password(
                 principal,

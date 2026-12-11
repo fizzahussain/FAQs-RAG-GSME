@@ -207,4 +207,9 @@ class SupabaseAuth:
         token = item[1]
         if self.principal(token) != principal:
             raise InvalidIdentity("Recent identity does not match")
-        self._request("PUT", "user", token=token, body={"password":password})
+        updated = self._request("PUT", "user", token=token, body={"password":password})
+        # GoTrue returns the updated user, not a session. A 2xx response with
+        # an empty or unrelated body must never become a success message.
+        if (updated.get("id") != principal.subject.removeprefix("supabase:")
+                or not updated.get("email_confirmed_at") or updated.get("is_anonymous")):
+            raise IdentityUnavailable("Password update was not confirmed by the sign-in service")
