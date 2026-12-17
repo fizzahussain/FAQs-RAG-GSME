@@ -66,6 +66,22 @@ class AdminGatewayTests(TestCase):
             self.assertIsNone(trusted_admin_origin(request("forged")))
             self.assertEqual(trusted_admin_origin(request(SECRET)),ORIGIN)
 
+    def test_member_is_sent_to_main_app_and_admin_signin_has_no_signup(self):
+        def handler(request):
+            self.assertEqual(request.url.path, "/api/access/me")
+            return httpx.Response(200, json={"signed_in": True, "role": "member"})
+
+        with patch.dict(os.environ, {"GSME_ADMIN_AUTH_MODE": "supabase"}):
+            with TestClient(self.app(handler), base_url=ORIGIN) as client:
+                response = client.get("/", follow_redirects=False)
+                self.assertEqual(response.status_code, 303)
+                self.assertEqual(response.headers["location"], CORE + "/?account=member&signin=1")
+                signin = client.get("/?signin=1")
+                self.assertEqual(signin.status_code, 200)
+                self.assertIn('name="gsme-admin-signin"', signin.text)
+                self.assertIn('<details id="signup-options" hidden>', signin.text)
+                self.assertIn('href="' + CORE + '/?account=member&amp;signin=1"', signin.text)
+
     def test_public_backend_or_missing_secrets_rejected(self):
         with self.assertRaises(ValueError):
             create_admin_gateway_app("public.example.test:10000",ORIGIN,CORE,SECRET,TOKEN)

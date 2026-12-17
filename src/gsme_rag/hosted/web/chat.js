@@ -5,7 +5,23 @@ let companySignedIn = false;
 // Old implicit/invitation links are never accepted as browser credentials.
 const authReturn = new URLSearchParams(location.hash.slice(1));
 const authError = authReturn.get("auth_error") || (authReturn.has("error") || authReturn.has("access_token") ? "invalid_link" : "");
+const adminSignInMeta = document.querySelector('meta[name="gsme-admin-signin"]');
+const adminSignInOnly = Boolean(adminSignInMeta);
 if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+const authEmailIds = ["password-email", "signup-email", "recover-email", "company-email"];
+for (const id of authEmailIds) {
+  $(id).addEventListener("input", event => {
+    const value = event.currentTarget.value;
+    for (const otherId of authEmailIds) if (otherId !== id) $(otherId).value = value;
+  });
+}
+if (adminSignInOnly) {
+  $("company-signin-title").textContent = "Admin sign in";
+  $("company-signin-intro").textContent = "Use an account that has already been assigned Admin access. New accounts start as Members and cannot open this workspace.";
+  $("signup-options").hidden = true;
+  $("main-app-link").href = `${adminSignInMeta.dataset.mainOrigin}/?account=member&signin=1`;
+  $("main-app-link").hidden = false;
+}
 // Old requests must not repopulate private content after an identity change.
 let sessionEpoch = 0;
 let previewEpoch = 0, previewUrl = "";
@@ -400,6 +416,10 @@ function renderUserError(node, error) {
     details.append(summary,document.createTextNode(`Request ${error.requestId} · HTTP ${error.status || "unknown"}`));
     node.append(details);
   }
+}
+
+function authEmailDeliveryMessage(message) {
+  return `${message} Check Inbox and Junk. If it does not arrive, wait a minute before requesting another link. Support can check the sign-in email delivery logs.`;
 }
 function showError(error) { renderUserError($("notice"), error); }
 
@@ -986,14 +1006,16 @@ $("meeting-form").onsubmit = async event => {
 };
 $("confirm-meeting").onclick = () => confirmPendingMeeting().catch(error => renderUserError($("meetings-notice"),error));
 $("close-company-signin").onclick = () => {
-  $("company-signup-form").reset(); $("password-signin-form").reset();
+  $("signin-password").value = "";
+  $("signup-password").value = "";
+  $("signup-repeat-password").value = "";
   $("company-signin").close();
 };
 $("company-signin-form").onsubmit = async event => {
   event.preventDefault(); const button = event.submitter; button.disabled = true;
   try {
     const result = await companyJson("auth/link", {email:$("company-email").value.trim()});
-    $("company-signin-notice").classList.remove("error"); $("company-signin-notice").textContent = result.message;
+    $("company-signin-notice").classList.remove("error"); $("company-signin-notice").textContent = authEmailDeliveryMessage(result.message);
   } catch (error) { renderUserError($("company-signin-notice"),error); }
   finally { button.disabled = false; }
 };
@@ -1006,7 +1028,7 @@ $("company-signup-form").onsubmit = async event => {
   const button = event.submitter; button.disabled = true;
   try {
     const result = await companyJson("auth/signup", {email:$("signup-email").value.trim(),password:$("signup-password").value});
-    $("company-signin-notice").classList.remove("error"); $("company-signin-notice").textContent = result.message;
+    $("company-signin-notice").classList.remove("error"); $("company-signin-notice").textContent = authEmailDeliveryMessage(result.message);
   } catch (error) { renderUserError($("company-signin-notice"),error); }
   finally { $("signup-password").value = $("signup-repeat-password").value = ""; button.disabled = false; }
 };
@@ -1014,13 +1036,13 @@ $("resend-confirmation").onclick = async event => {
   const email = $("signup-email").value.trim();
   if (!$("signup-email").checkValidity() || !email) { $("company-signin-notice").textContent = "Enter your email address above first."; return; }
   const button = event.currentTarget; button.disabled = true;
-  try { const result = await companyJson("auth/resend-confirmation", {email}); $("company-signin-notice").classList.remove("error"); $("company-signin-notice").textContent = result.message; }
+  try { const result = await companyJson("auth/resend-confirmation", {email}); $("company-signin-notice").classList.remove("error"); $("company-signin-notice").textContent = authEmailDeliveryMessage(result.message); }
   catch (error) { renderUserError($("company-signin-notice"),error); }
   finally { button.disabled = false; }
 };
 $("password-recover-form").onsubmit = async event => {
   event.preventDefault(); const button = event.submitter; button.disabled = true;
-  try { const result = await companyJson("auth/password/recover", {email:$("recover-email").value.trim()}); $("company-signin-notice").classList.remove("error"); $("company-signin-notice").textContent = result.message; }
+  try { const result = await companyJson("auth/password/recover", {email:$("recover-email").value.trim()}); $("company-signin-notice").classList.remove("error"); $("company-signin-notice").textContent = authEmailDeliveryMessage(result.message); }
   catch (error) { renderUserError($("company-signin-notice"),error); }
   finally { button.disabled = false; }
 };
@@ -1036,7 +1058,8 @@ $("password-recover-form").onsubmit = async event => {
     clearPrivateState(); await Promise.all([library(), loadChats()]);
     if (chats.length) await openChat(chats[0].id, true);
     initialized = true; controls();
-    if (new URLSearchParams(location.search).get("signin") === "1" && !companySignedIn) $("signin").click();
+    const pageQuery = new URLSearchParams(location.search);
+    if (pageQuery.get("signin") === "1" && !companySignedIn) $("signin").click();
     $("notice").textContent = "Upload a file or ask a question about available FAQs.";
     if (authError) {
       const errors = {
@@ -1062,6 +1085,12 @@ $("password-recover-form").onsubmit = async event => {
       } else {
         $("notice").textContent = "Email verified successfully. You are signed in.";
       }
+    }
+    if (pageQuery.get("account") === "member") {
+      const memberMessage = "This account is a Member account, not an Admin account. Sign in here to use Muse chat. If you need admin access, ask the workspace owner to assign it.";
+      $("notice").textContent = memberMessage;
+      $("company-signin-notice").textContent = memberMessage;
+      if (!companySignedIn && !$("company-signin").open) $("company-signin").showModal();
     }
   } catch (error) { showError(error); }
 })();

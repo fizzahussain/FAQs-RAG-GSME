@@ -85,12 +85,10 @@ def create_admin_gateway_app(hostport=None, origin=None, backend_origin=None, se
                             status_code=503, headers={"Cache-Control":"no-store"})
 
     def access_denied():
-        return HTMLResponse("<!doctype html><html lang='en'><meta charset='utf-8'>"
-            "<meta name='viewport' content='width=device-width'><title>Admin access required</title>"
-            "<main><h1>Admin access required</h1><p>Your company account is signed in, "
-            "but it does not have admin access to this workspace. Ask an administrator "
-            "to update your role.</p><a href='/'>Return to sign-in</a></main></html>", status_code=403,
-            headers=page_headers())
+        # The admin hostname owns its auth cookie. Send regular members to the
+        # public app, where they can sign in on the correct site and use chat.
+        return RedirectResponse(backend_origin + "/?account=member&signin=1", status_code=303,
+                               headers={"Cache-Control": "no-store"})
 
 
     @app.api_route("/{path:path}",methods=["GET","HEAD","POST","PUT","PATCH","DELETE"])
@@ -126,7 +124,15 @@ def create_admin_gateway_app(hostport=None, origin=None, backend_origin=None, se
             if path in {"", "admin"}:
                 return RedirectResponse("/operator/admin", status_code=303)
         if path in {"", "admin"} and request.query_params.get("signin")=="1":
-            return FileResponse(hosted_web/"index.html",headers=page_headers())
+            content=(hosted_web/"index.html").read_text(encoding="utf-8")
+            main_origin = html.escape(backend_origin, quote=True)
+            main_app_url = html.escape(backend_origin + "/?account=member&signin=1", quote=True)
+            content=content.replace("</head>",
+                f'<meta name="gsme-admin-signin" content="1" data-main-origin="{main_origin}"></head>')
+            content=content.replace('<details id="signup-options">', '<details id="signup-options" hidden>')
+            content=content.replace('id="main-app-link" class="auth-main-link" href="/"',
+                                    f'id="main-app-link" class="auth-main-link" href="{main_app_url}"')
+            return HTMLResponse(content,headers=page_headers())
         if path in {"", "admin", "operator/admin"}:
             content=(operator_web/"index.html").read_text(encoding="utf-8")
             content=content.replace('href="/','href="/operator/').replace('src="/','src="/operator/')
