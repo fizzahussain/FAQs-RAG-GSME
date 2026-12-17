@@ -82,6 +82,19 @@ class AdminGatewayTests(TestCase):
                 self.assertIn('<details id="signup-options" hidden>', signin.text)
                 self.assertIn('href="' + CORE + '/?account=member&amp;signin=1"', signin.text)
 
+    def test_admin_recovery_route_serves_password_setup_ui_instead_of_dashboard_redirect(self):
+        def handler(request):
+            self.assertEqual(request.url.path, "/api/access/me")
+            return httpx.Response(200, json={"signed_in": True, "role": "admin"})
+
+        with patch.dict(os.environ, {"GSME_ADMIN_AUTH_MODE": "supabase"}), \
+                TestClient(self.app(handler), base_url=ORIGIN) as client:
+            response = client.get("/?auth_recovery=1", follow_redirects=False)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('id="password-setup-form"', response.text)
+        self.assertIn('name="gsme-admin-signin"', response.text)
+        self.assertNotIn("/operator/admin", response.headers.get("location", ""))
+
     def test_public_backend_or_missing_secrets_rejected(self):
         with self.assertRaises(ValueError):
             create_admin_gateway_app("public.example.test:10000",ORIGIN,CORE,SECRET,TOKEN)

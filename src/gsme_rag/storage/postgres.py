@@ -322,7 +322,8 @@ class EvidenceStore:
                     AND c.evidence_status='pending') AS held_chunks
                    FROM document_versions v JOIN documents d ON d.id=v.document_id
                    LEFT JOIN ingestion_jobs j ON j.version_id=v.id
-                   WHERE d.tenant_id=%s ORDER BY v.created_at DESC, v.id DESC LIMIT %s""",
+                   WHERE d.tenant_id=%s ORDER BY (d.current_version_id=v.id) DESC,
+                     v.created_at DESC, v.id DESC LIMIT %s""",
                 (tenant_id, limit),
             ).fetchall()
 
@@ -709,6 +710,87 @@ class EvidenceStore:
                             "UPDATE index_jobs SET state='superseded' WHERE chunk_id=%s", (row["id"],)
                         )
         return len(rows)
+
+    def review_summary(self, tenant_id: str, version_id: str) -> dict | None:
+        """Return an aggregate-only preview before an explicit document review."""
+        with self.connect() as db:
+            version = db.execute(
+                """SELECT (d.current_version_id=v.id) AS is_current
+                   FROM document_versions v JOIN documents d ON d.id=v.document_id
+                   WHERE d.tenant_id=%s AND v.id=%s""", (tenant_id, version_id)
+            ).fetchone()
+            if not version:
+                return None
+            counts = db.execute(
+                """SELECT count(*) FILTER (WHERE evidence_status='pending') AS pending,
+                          count(*) FILTER (WHERE evidence_status='approved') AS approved,
+                          count(*) FILTER (WHERE evidence_status='rejected') AS rejected,
+                          count(*) FILTER (WHERE evidence_status='excluded') AS excluded,
+                          count(*) FILTER (WHERE evidence_status='pending' AND review_required) AS source_check_required,
+                          count(*) FILTER (WHERE evidence_status='pending'
+                            AND evidence_text LIKE '%Visual evidence on page%'
+                            AND evidence_text LIKE '%no verified description%') AS visual_gaps
+                   FROM evidence_chunks WHERE version_id=%s""", (version_id,)
+            ).fetchone()
+            warnings = db.execute(
+                """SELECT warning.code,count(*) AS passages
+                   FROM evidence_chunks c
+                   CROSS JOIN LATERAL jsonb_array_elements_text(c.warning_codes) AS warning(code)
+                   WHERE c.version_id=%s AND c.evidence_status='pending'
+                   GROUP BY warning.code ORDER BY count(*) DESC,warning.code""", (version_id,)
+            ).fetchall()
+            return {**counts, "is_current": version["is_current"],
+                    "warnings": {row["code"]: row["passages"] for row in warnings}}
+
+    def approve_pending_document(
+        self, tenant_id: str, version_id: str, expected_pending: int,
+        reviewer: str, rationale: str,
+    ) -> dict:
+        """Approve all held evidence in one current version, retaining visual gaps.
+
+        The caller must require an explicit whole-source verification confirmation.
+        The count is checked under the document lock to prevent stale UI approval.
+        """
+        if not reviewer.strip() or not rationale.strip():
+            raise ValueError("Reviewer and audit note are required")
+        if not 1 <= expected_pending <= 10000:
+            raise ValueError("Whole-document review must contain 1 to 10,000 pending passages")
+        with self.connect() as db:
+            version = db.execute(
+                """SELECT d.id,d.current_version_id FROM documents d
+                   JOIN document_versions v ON v.document_id=d.id
+                   WHERE d.tenant_id=%s AND v.id=%s FOR UPDATE OF d""",
+                (tenant_id, version_id),
+            ).fetchone()
+            if not version:
+                raise ValueError("Document version not found for this workspace")
+            if version["current_version_id"] != UUID(version_id):
+                raise ValueError("This is not the current source version. Select the current version before reviewing")
+            rows = db.execute(
+                """SELECT id,evidence_text FROM evidence_chunks
+                   WHERE version_id=%s AND evidence_status='pending' ORDER BY chunk_index,id
+                   FOR UPDATE""", (version_id,)
+            ).fetchall()
+            if len(rows) != expected_pending:
+                raise ValueError("The pending passage count changed. Refresh review and confirm again")
+            visual_gap_ids = {row["id"] for row in rows if (
+                "Visual evidence on page" in row["evidence_text"]
+                and "no verified description" in row["evidence_text"]
+            )}
+            approvable = [row for row in rows if row["id"] not in visual_gap_ids]
+            for row in approvable:
+                db.execute(
+                    """INSERT INTO review_decisions
+                       (id,chunk_id,decision,source_verified,reviewer,rationale)
+                       VALUES (%s,%s,'approved',true,%s,%s)""",
+                    (uuid4(), row["id"], reviewer, rationale),
+                )
+                db.execute("UPDATE evidence_chunks SET evidence_status='approved' WHERE id=%s", (row["id"],))
+                db.execute(
+                    """UPDATE index_jobs SET state='queued',retryable=true,attempt_count=0,next_attempt_at=now()
+                       WHERE chunk_id=%s AND state='superseded'""", (row["id"],)
+                )
+        return {"recorded": len(approvable), "left_pending": len(visual_gap_ids)}
 
     def publish(
         self,

@@ -229,7 +229,9 @@ def company_router(store, tenant, identity, provider, auth, rate, origin, guest_
             auth.bind_password_setup(principal, token)
             delete_company_session(store, tenant, request.cookies.get(cookie))
             outcome = "password_reset" if link_type == "recovery" else ("verified" if token_hash else "1")
-            response = RedirectResponse("/#auth_success=" + outcome, status_code=303)
+            admin_callback = trusted_admin_origin(request)
+            return_to = "/?auth_recovery=1#auth_success=password_reset" if outcome == "password_reset" and admin_callback else "/#auth_success=" + outcome
+            response = RedirectResponse(return_to, status_code=303)
             response.set_cookie(cookie, token, max_age=SESSION_SECONDS, secure=secure,
                                 httponly=True, samesite="lax", path="/")
         except IdentityUnavailable:

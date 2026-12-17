@@ -121,8 +121,22 @@ def create_admin_gateway_app(hostport=None, origin=None, backend_origin=None, se
                 return RedirectResponse("/?signin=1", status_code=303)
             if account.get("role") != "admin":
                 return access_denied()
-            if path in {"", "admin"}:
+            if path in {"", "admin"} and request.query_params.get("auth_recovery") != "1":
                 return RedirectResponse("/operator/admin", status_code=303)
+        if path in {"", "admin"} and request.query_params.get("auth_recovery") == "1":
+            # A recovery callback on the admin hostname owns an admin-domain
+            # session cookie. Serve the shared password-setup UI here rather
+            # than redirecting to the operator dashboard and dropping the
+            # recovery success fragment.
+            content=(hosted_web/"index.html").read_text(encoding="utf-8")
+            main_origin = html.escape(backend_origin, quote=True)
+            content=content.replace("</head>",
+                f'<meta name="gsme-admin-signin" content="1" data-main-origin="{main_origin}"></head>')
+            content=content.replace('<details id="signup-options">', '<details id="signup-options" hidden>')
+            main_app_url = html.escape(backend_origin + "/?account=member&signin=1", quote=True)
+            content=content.replace('id="main-app-link" class="auth-main-link" href="/"',
+                                    f'id="main-app-link" class="auth-main-link" href="{main_app_url}"')
+            return HTMLResponse(content,headers=page_headers())
         if path in {"", "admin"} and request.query_params.get("signin")=="1":
             content=(hosted_web/"index.html").read_text(encoding="utf-8")
             main_origin = html.escape(backend_origin, quote=True)

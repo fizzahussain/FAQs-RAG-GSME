@@ -1135,7 +1135,13 @@ $("password-signin-form").onsubmit = async e => {
 $("password-setup-form").onsubmit = async e => {
   e.preventDefault(); if($("setup-password").value!==$("repeat-password").value){$("account-notice").textContent="The passwords do not match.";return;}
   const button=e.submitter;button.disabled=true;
-  try { const r=await companyJson("auth/password/setup",{password:$("setup-password").value});$("account-notice").classList.remove("error");$("account-notice").textContent=r.message;
+  try {
+    const r=await companyJson("auth/password/setup",{password:$("setup-password").value});
+    const notice=$("account-notice");notice.classList.remove("error");notice.textContent=r.message;
+    if(adminSignInMeta) {
+      notice.append(document.createTextNode(" "));
+      const link=document.createElement("a");link.href="/operator/admin";link.textContent="Return to the admin portal";notice.append(link);
+    }
   }catch(e){renderUserError($("account-notice"),e);}finally{$("password-setup-form").reset();button.disabled=false;}
 };
 

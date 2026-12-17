@@ -432,6 +432,37 @@ class StorageIntegrationTests(TestCase):
                 db.execute("UPDATE evidence_chunks SET evidence_text='changed' WHERE version_id=%s",
                            (submitted["version_id"],))
 
+    def test_whole_document_review_is_atomic_and_only_applies_to_current_version(self):
+        from docx import Document
+
+        source = Path(self.temp.name) / "whole-review.docx"
+        document = Document()
+        for index in range(3):
+            document.add_heading(f"Source question {index}?", level=2)
+            document.add_paragraph(f"Source-backed response {index}.")
+        document.save(source)
+        first = self.store.submit(self.tenant, source, self.settings.data_dir)
+        process_ingestion(self.store, self.settings, first["job_id"])
+        summary = self.store.review_summary(self.tenant, first["version_id"])
+        self.assertTrue(summary["is_current"])
+        self.assertGreater(summary["pending"], 0)
+        reviewed = self.store.approve_pending_document(self.tenant, first["version_id"],
+            summary["pending"], "tester", "Whole source checked in integration test")
+        self.assertEqual(reviewed["recorded"], summary["pending"] - reviewed["left_pending"])
+        self.assertEqual(self.store.review_summary(self.tenant, first["version_id"])["pending"],
+                         reviewed["left_pending"])
+
+        changed = Path(self.temp.name) / "whole-review-updated.docx"
+        replacement = Document()
+        replacement.add_heading("Updated source question?", level=2)
+        replacement.add_paragraph("Updated source-backed response.")
+        replacement.save(changed)
+        second = self.store.submit(self.tenant, changed, self.settings.data_dir, first["document_id"])
+        process_ingestion(self.store, self.settings, second["job_id"])
+        with self.assertRaisesRegex(ValueError, "not the current source version"):
+            self.store.approve_pending_document(self.tenant, first["version_id"],
+                max(1, summary["pending"]), "tester", "Must not apply to stale source")
+
     def test_bad_candidate_does_not_block_healthy_indexing(self):
         from dataclasses import replace
         from docx import Document

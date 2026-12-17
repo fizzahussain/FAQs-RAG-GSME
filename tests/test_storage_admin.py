@@ -193,6 +193,31 @@ class AdminBoundaryTests(TestCase):
                 store.record_reviews.assert_called_once_with("t", body["version_id"], ["a", "b"],
                     "approved", "alice", body["rationale"], True)
 
+    def test_whole_document_review_requires_explicit_confirmation_and_authorized_reviewer(self):
+        store = Mock()
+        store.review_summary.return_value = {"pending": 3, "approved": 1, "rejected": 0,
+            "excluded": 2, "visual_gaps": 1, "is_current": True,
+            "warnings": {"ocr_review": 2}}
+        store.approve_pending_document.return_value = {"recorded": 2, "left_pending": 1}
+        with patch.dict(os.environ, {"GSME_REVIEW_AUTH_TOKEN": TOKEN, "GSME_AUTHORIZED_REVIEWERS": "alice"}):
+            with TestClient(create_admin_app(self.settings, store), base_url="http://127.0.0.1:8010",
+                            client=("127.0.0.1", 12345)) as client:
+                headers = {"X-GSME-Token": TOKEN}
+                version_id = str(uuid4())
+                summary = client.get(f"/api/review-summary/{version_id}?tenant=t", headers=headers)
+                self.assertEqual(summary.status_code, 200)
+                self.assertEqual(summary.json()["warnings"], {"ocr_review": 2})
+                body = {"tenant": "t", "version_id": version_id, "expected_pending": 3,
+                        "reviewer": "alice", "confirm_full_source": False}
+                self.assertEqual(client.post("/api/review/pending/all", headers=headers, json=body).status_code, 400)
+                self.assertEqual(client.post("/api/review/pending/all", headers=headers,
+                    json={**body, "reviewer": "mallory", "confirm_full_source": True}).status_code, 403)
+                response = client.post("/api/review/pending/all", headers=headers,
+                    json={**body, "confirm_full_source": True})
+                self.assertEqual(response.json(), {"recorded": 2, "left_pending": 1})
+                store.approve_pending_document.assert_called_once_with("t", version_id, 3, "alice",
+                    "Whole-document review: reviewer confirmed all pending passages against the current original; visual-gap placeholders remain pending.")
+
     def test_requires_strong_local_token_and_public_app_has_no_storage_routes(self):
         with patch.dict(os.environ, {"GSME_REVIEW_AUTH_TOKEN": "short"}):
             with self.assertRaisesRegex(ValueError, "at least 20"):

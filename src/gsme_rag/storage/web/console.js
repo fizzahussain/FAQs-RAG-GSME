@@ -114,6 +114,8 @@ function updateControls() {
   for (const id of ["submit","versions","retrieve","search","schedules","showLogs"]) el(id).disabled=!connected;
   for (const id of ["inspect","source","markdown","manifest","publish","index","makeSearchable","ingestExisting","reconcile","repair"]) el(id).disabled=!connected || !value("version");
   for (const id of ["selectPending","clearSelection","approveSelected","rejectSelected"]) el(id).disabled=!connected || !inspection?.chunks.length;
+  el("confirmWholeReview").disabled=!connected || !inspection?.version.is_current || !(inspection?.status_counts?.pending > 0);
+  el("approveWholeDocument").disabled=el("confirmWholeReview").disabled || !el("confirmWholeReview").checked;
   if (!inspection || inspection.version.document_class==="schedule") {
     for (const id of ["publish","index","makeSearchable","ingestExisting","reconcile","repair"]) el(id).disabled=true;
   }
@@ -259,7 +261,7 @@ async function loadVersions() {
   for (const item of versions) {
     const option = document.createElement("option"); option.value = item.id; option.dataset.document = item.document_id;
     option.dataset.job = item.job_id || "";
-    option.textContent = `${item.source_file} | ${item.state} | ${item.approved_chunks}/${item.chunks} approved | ${item.id.slice(0,8)}`;
+    option.textContent = `${item.source_file} | ${item.is_current ? "CURRENT" : "OLDER"} | ${item.state} | ${item.approved_chunks}/${item.chunks} accepted | ${item.id.slice(0,8)}`;
     picker.append(option);
   }
   picker.value = value("version");
@@ -278,6 +280,8 @@ async function loadInspection() {
     filters.set("page",page);
   }
   inspection = await json(versionPath("inspect") + "&limit=" + reviewLimit() + "&offset=" + offset + "&" + filters);
+  const wholeSummary=await json(versionPath("review-summary"));
+  renderWholeReview(wholeSummary);
   if(offset && !inspection.chunks.length) {offset=0; return loadInspection();}
   nextOffset = inspection.next_offset;
   el("document").value = inspection.version.document_id;
@@ -368,6 +372,39 @@ async function loadInspection() {
   }
   updateControls();
 }
+function renderWholeReview(summary) {
+  const panel=el("wholeReview"), warnings=el("wholeReviewWarnings");
+  panel.hidden=!summary.pending || inspection.version.document_class==="schedule";
+  el("confirmWholeReview").checked=false;
+  if(!panel.hidden) {
+    el("wholeReviewSummary").textContent=summary.is_current
+      ? `${summary.pending} pending passages in this current version. ${summary.approved} already accepted, ${summary.rejected} rejected, and ${summary.excluded} excluded.`
+      : `This is an older version with ${summary.pending} pending passages. Select the current version before reviewing or publishing.`;
+    warnings.replaceChildren();
+    if(!summary.is_current) {
+      const stale=document.createElement("p");stale.className="error";
+      stale.textContent="This version is not current. Whole-document approval is disabled because a newer source version exists.";warnings.append(stale);
+    }
+    const entries=Object.entries(summary.warnings || {});
+    if(summary.source_check_required) {
+      const held=document.createElement("p");held.className="error";
+      held.textContent=`${summary.source_check_required} pending passages are marked as requiring source verification.`;warnings.append(held);
+    }
+    if(entries.length) {
+      const title=document.createElement("p");title.className="muted";title.textContent="Warnings on pending passages:";warnings.append(title);
+      const list=document.createElement("ul");
+      for(const [code,count] of entries) {const li=document.createElement("li");li.textContent=`${code.replaceAll("_"," ")}: ${count} passages`;list.append(li);}
+      warnings.append(list);
+    } else {
+      const none=document.createElement("p");none.className="muted";none.textContent="No parser warning codes are attached to the pending passages.";warnings.append(none);
+    }
+    if(summary.visual_gaps) {
+      const visual=document.createElement("p");visual.className="error";
+      visual.textContent=`${summary.visual_gaps} visual-gap placeholders will remain pending; they cannot be approved as text.`;warnings.append(visual);
+    }
+  } else warnings.replaceChildren();
+  updateControls();
+}
 el("selectPending").onclick=()=>{
   selectDisplayedPending();
 };
@@ -383,6 +420,17 @@ async function reviewSelected(decision) {
 }
 el("approveSelected").onclick=()=>run(()=>reviewSelected("approved"));
 el("rejectSelected").onclick=()=>run(()=>reviewSelected("rejected"));
+el("confirmWholeReview").onchange=updateControls;
+el("approveWholeDocument").onclick=()=>run(async()=>{
+  if(!inspection?.version.is_current) throw new Error("This is an older version. Select the current source version first.");
+  if(!el("confirmWholeReview").checked) throw new Error("Confirm that you reviewed the original and warning summary.");
+  const count=Number(inspection.status_counts?.pending || 0);
+  if(!count) throw new Error("There are no pending passages to approve.");
+  const result=await json("review/pending/all",{tenant:value("tenant"),version_id:value("version"),
+    expected_pending:count,reviewer:value("reviewer"),confirm_full_source:true});
+  offset=0;el("reviewStatus").value="pending";await loadInspection();
+  return `${result.recorded} passages approved in one document-level review.${result.left_pending ? ` ${result.left_pending} visual-gap passages remain pending.` : ""} Index accepted passages when ready.`;
+});
 el("coverage").onclick = () => run(async () => {
   const report=await json(versionPath("coverage")), root=el("coverageReport");root.replaceChildren();
   const summary=document.createElement("p");

@@ -165,6 +165,15 @@ class MagicLinkSessionTests(TestCase):
         self.assertEqual(self.client.post("/api/auth/password/setup", headers=HEADERS,
                                           json={"password": "synthetic-new-password"}).status_code, 200)
 
+    def test_admin_gateway_recovery_returns_to_password_setup_ui(self):
+        admin = "https://admin.example.test"
+        secret = "synthetic-trusted-admin-gateway-32-characters"
+        self.auth.verify_token_hash.return_value = Principal(self.subject)
+        with patch.dict(os.environ, {"GSME_ADMIN_ORIGIN": admin, "GSME_ADMIN_GATEWAY_SECRET": secret}):
+            response = self.client.get("/api/auth/callback?token_hash=" + "b" * 48 + "&type=recovery",
+                headers={**HEADERS, "X-GSME-Admin-Origin": admin, "X-GSME-Admin-Gateway": secret})
+        self.assertEqual(response.headers["location"], "/?auth_recovery=1#auth_success=password_reset")
+
     def test_recovery_to_password_login_uses_one_auth_project_and_creates_session(self):
         uid = str(uuid4())
         email = "recovered@example.test"

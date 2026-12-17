@@ -91,6 +91,14 @@ class BatchReviewRequest(BaseModel):
     source_verified: bool = False
 
 
+class WholeDocumentReviewRequest(BaseModel):
+    tenant: Tenant
+    version_id: Identifier
+    expected_pending: int = Field(ge=1, le=10000)
+    reviewer: str
+    confirm_full_source: bool = False
+
+
 class SearchRequest(BaseModel):
     tenant: Tenant
     question: str = Field(min_length=1, max_length=20000)
@@ -375,6 +383,13 @@ def create_admin_app(settings: Settings | None = None, store: EvidenceStore | No
         value["index_jobs"] = store.index_status(tenant, version_id)
         return value
 
+    @app.get("/api/review-summary/{version_id}", dependencies=[Depends(authorize)])
+    def review_summary(version_id: Identifier, tenant: Tenant):
+        value = store.review_summary(tenant, version_id)
+        if value is None:
+            raise HTTPException(404, "Version not found for tenant")
+        return value
+
     @app.get("/api/coverage/{version_id}", dependencies=[Depends(authorize)])
     def coverage(version_id: Identifier, tenant: Tenant):
         from gsme_rag.storage.coverage import document_coverage
@@ -532,6 +547,18 @@ def create_admin_app(settings: Settings | None = None, store: EvidenceStore | No
             body.tenant, body.version_id, body.chunk_ids, body.decision,
             body.reviewer, body.rationale, body.source_verified))
         return {"recorded": count}
+
+    @app.post("/api/review/pending/all", dependencies=[Depends(authorize)])
+    def review_all_pending(body: WholeDocumentReviewRequest):
+        reviewers = {item.strip() for item in os.getenv("GSME_AUTHORIZED_REVIEWERS", "").split(",")}
+        if body.reviewer not in reviewers or not body.reviewer:
+            raise HTTPException(403, "Reviewer is not on the local authorized list")
+        if not body.confirm_full_source:
+            raise HTTPException(400, "Confirm that you checked the entire current source before approving all pending passages")
+        rationale = "Whole-document review: reviewer confirmed all pending passages against the current original; visual-gap placeholders remain pending."
+        result = _safe(lambda: store.approve_pending_document(
+            body.tenant, body.version_id, body.expected_pending, body.reviewer, rationale))
+        return result
 
     @app.post("/api/ingest-ready", dependencies=[Depends(authorize)])
     def ingest_ready(body: VersionRequest):
