@@ -58,6 +58,9 @@ class SessionStore:
             self.sessions[digest] = (tenant, subject)
             self.last_checks[digest] = datetime.now(timezone.utc)
 
+        elif sql.startswith("INSERT INTO company_action_audit"):
+            pass
+
         elif sql.startswith("SELECT subject FROM hosted_company_sessions"):
             tenant, digest = params
             entry = self.sessions.get(digest)
@@ -164,6 +167,30 @@ class MagicLinkSessionTests(TestCase):
         self.auth.bind_password_setup.assert_called_once()
         self.assertEqual(self.client.post("/api/auth/password/setup", headers=HEADERS,
                                           json={"password": "synthetic-new-password"}).status_code, 200)
+
+    def test_admin_can_send_reset_link_but_cannot_set_users_password(self):
+        self.store.roles[self.subject] = "admin"
+        self.login()
+        response = self.client.post(
+            "/api/admin/accounts/password/recover",
+            headers=HEADERS,
+            json={"email": "help@example.test"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("account holder must open it and choose their own new password", response.json()["message"])
+        self.auth.recover_password.assert_called_once_with(
+            "help@example.test", ORIGIN + "/api/auth/callback"
+        )
+
+    def test_member_cannot_trigger_another_users_password_reset(self):
+        self.login()
+        response = self.client.post(
+            "/api/admin/accounts/password/recover",
+            headers=HEADERS,
+            json={"email": "help@example.test"},
+        )
+        self.assertEqual(response.status_code, 403)
+        self.auth.recover_password.assert_not_called()
 
     def test_admin_gateway_recovery_returns_to_password_setup_ui(self):
         admin = "https://admin.example.test"

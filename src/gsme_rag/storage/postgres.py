@@ -728,8 +728,8 @@ class EvidenceStore:
                           count(*) FILTER (WHERE evidence_status='excluded') AS excluded,
                           count(*) FILTER (WHERE evidence_status='pending' AND review_required) AS source_check_required,
                           count(*) FILTER (WHERE evidence_status='pending'
-                            AND evidence_text LIKE '%Visual evidence on page%'
-                            AND evidence_text LIKE '%no verified description%') AS visual_gaps
+                            AND POSITION('Visual evidence on page' IN evidence_text)>0
+                            AND POSITION('no verified description' IN evidence_text)>0) AS visual_gaps
                    FROM evidence_chunks WHERE version_id=%s""", (version_id,)
             ).fetchone()
             warnings = db.execute(

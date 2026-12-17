@@ -204,6 +204,24 @@ def company_router(store, tenant, identity, provider, auth, rate, origin, guest_
                       (trusted_admin_origin(request) or origin) + "/api/auth/callback"))
         return {"message": "If this address has an account, a password reset link has been sent. Open the newest link and set a new password."}
 
+    @router.post("/admin/accounts/password/recover", tags=["Company administration"])
+    def admin_password_recover(body: CodeRequest, request: Request, principal=Depends(admin)):
+        """Let an admin initiate the normal user-owned Supabase recovery flow."""
+        browser_write(request)
+        email = body.email.strip()
+        email_hash = sha256(email.casefold().encode()).hexdigest()
+        rate("admin-password-recover:" + principal.subject, 5)
+        rate("admin-password-recover-email:" + email_hash, 1)
+        identity_call(lambda: auth.recover_password(
+            email, (trusted_admin_origin(request) or origin) + "/api/auth/callback"))
+        with store.connect() as db:
+            db.execute(
+                """INSERT INTO company_action_audit(tenant_id,actor_subject,action,target_id)
+                   VALUES(%s,%s,%s,%s)""",
+                (tenant, principal.subject, "account.password_recovery_requested", email_hash),
+            )
+        return {"message": "If the address belongs to an account, a password reset link has been sent. The account holder must open it and choose their own new password."}
+
     @router.get("/auth/callback", tags=["Company sign-in"])
     def callback(request: Request):
         rate("signin-callback:" + (request.client.host if request.client else "unknown"), 10)
