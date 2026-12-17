@@ -254,7 +254,14 @@ class EvidenceStore:
                 """SELECT v.id,v.document_id,v.source_file,v.source_sha256,v.state,
                 v.artifact_path,v.original_path,v.document_class,v.schedule_kind,
                 v.parser_version,v.chunker_version,v.normalized_sha256,v.parse_options,
-                (d.current_version_id=v.id) AS is_current
+                COALESCE(d.current_version_id=v.id,false) AS is_current,
+                (v.state NOT IN ('failed','superseded') AND NOT EXISTS (
+                    SELECT 1 FROM document_versions newer
+                    WHERE newer.document_id=v.document_id
+                      AND newer.state NOT IN ('failed','superseded')
+                      AND (newer.created_at>v.created_at OR
+                           (newer.created_at=v.created_at AND newer.id>v.id))
+                )) AS is_review_target
                 FROM document_versions v JOIN documents d ON d.id=v.document_id
                 WHERE d.tenant_id=%s AND v.id=%s""",
                 (tenant_id, version_id),
@@ -314,7 +321,14 @@ class EvidenceStore:
             return db.execute(
                 """SELECT v.id, v.document_id, v.source_file, v.source_sha256,
                    v.state, v.created_at, v.document_class,j.id AS job_id,
-                   (d.current_version_id = v.id) AS is_current,
+                   COALESCE(d.current_version_id = v.id,false) AS is_current,
+                   (v.state NOT IN ('failed','superseded') AND NOT EXISTS (
+                       SELECT 1 FROM document_versions newer
+                       WHERE newer.document_id=v.document_id
+                         AND newer.state NOT IN ('failed','superseded')
+                         AND (newer.created_at>v.created_at OR
+                              (newer.created_at=v.created_at AND newer.id>v.id))
+                   )) AS is_review_target,
                    (SELECT count(*) FROM evidence_chunks c WHERE c.version_id=v.id) AS chunks,
                    (SELECT count(*) FROM evidence_chunks c WHERE c.version_id=v.id
                     AND c.evidence_status='approved') AS approved_chunks,
@@ -322,7 +336,7 @@ class EvidenceStore:
                     AND c.evidence_status='pending') AS held_chunks
                    FROM document_versions v JOIN documents d ON d.id=v.document_id
                    LEFT JOIN ingestion_jobs j ON j.version_id=v.id
-                   WHERE d.tenant_id=%s ORDER BY (d.current_version_id=v.id) DESC,
+                   WHERE d.tenant_id=%s ORDER BY is_review_target DESC, is_current DESC,
                      v.created_at DESC, v.id DESC LIMIT %s""",
                 (tenant_id, limit),
             ).fetchall()
@@ -715,7 +729,14 @@ class EvidenceStore:
         """Return an aggregate-only preview before an explicit document review."""
         with self.connect() as db:
             version = db.execute(
-                """SELECT (d.current_version_id=v.id) AS is_current
+                """SELECT COALESCE(d.current_version_id=v.id,false) AS is_current,
+                          (v.state NOT IN ('failed','superseded') AND NOT EXISTS (
+                              SELECT 1 FROM document_versions newer
+                              WHERE newer.document_id=v.document_id
+                                AND newer.state NOT IN ('failed','superseded')
+                                AND (newer.created_at>v.created_at OR
+                                     (newer.created_at=v.created_at AND newer.id>v.id))
+                          )) AS is_review_target
                    FROM document_versions v JOIN documents d ON d.id=v.document_id
                    WHERE d.tenant_id=%s AND v.id=%s""", (tenant_id, version_id)
             ).fetchone()
@@ -740,6 +761,7 @@ class EvidenceStore:
                    GROUP BY warning.code ORDER BY count(*) DESC,warning.code""", (version_id,)
             ).fetchall()
             return {**counts, "is_current": version["is_current"],
+                    "is_review_target": version["is_review_target"],
                     "warnings": {row["code"]: row["passages"] for row in warnings}}
 
     def approve_pending_document(
@@ -757,15 +779,23 @@ class EvidenceStore:
             raise ValueError("Whole-document review must contain 1 to 10,000 pending passages")
         with self.connect() as db:
             version = db.execute(
-                """SELECT d.id,d.current_version_id FROM documents d
+                """SELECT d.id,d.current_version_id,
+                          (v.state NOT IN ('failed','superseded') AND NOT EXISTS (
+                              SELECT 1 FROM document_versions newer
+                              WHERE newer.document_id=v.document_id
+                                AND newer.state NOT IN ('failed','superseded')
+                                AND (newer.created_at>v.created_at OR
+                                     (newer.created_at=v.created_at AND newer.id>v.id))
+                          )) AS is_review_target
+                   FROM documents d
                    JOIN document_versions v ON v.document_id=d.id
                    WHERE d.tenant_id=%s AND v.id=%s FOR UPDATE OF d""",
                 (tenant_id, version_id),
             ).fetchone()
             if not version:
                 raise ValueError("Document version not found for this workspace")
-            if version["current_version_id"] != UUID(version_id):
-                raise ValueError("This is not the current source version. Select the current version before reviewing")
+            if not version["is_review_target"]:
+                raise ValueError("This is not the latest reviewable source version. Select the latest source version before reviewing")
             rows = db.execute(
                 """SELECT id,evidence_text FROM evidence_chunks
                    WHERE version_id=%s AND evidence_status='pending' ORDER BY chunk_index,id

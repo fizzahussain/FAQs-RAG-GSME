@@ -114,7 +114,7 @@ function updateControls() {
   for (const id of ["submit","versions","retrieve","search","schedules","showLogs"]) el(id).disabled=!connected;
   for (const id of ["inspect","source","markdown","manifest","publish","index","makeSearchable","ingestExisting","reconcile","repair"]) el(id).disabled=!connected || !value("version");
   for (const id of ["selectPending","clearSelection","approveSelected","rejectSelected"]) el(id).disabled=!connected || !inspection?.chunks.length;
-  el("confirmWholeReview").disabled=!connected || !inspection?.version.is_current || !(inspection?.status_counts?.pending > 0);
+  el("confirmWholeReview").disabled=!connected || !inspection?.version.is_review_target || !(inspection?.status_counts?.pending > 0);
   el("approveWholeDocument").disabled=el("confirmWholeReview").disabled || !el("confirmWholeReview").checked;
   if (!inspection || inspection.version.document_class==="schedule") {
     for (const id of ["publish","index","makeSearchable","ingestExisting","reconcile","repair"]) el(id).disabled=true;
@@ -261,7 +261,7 @@ async function loadVersions() {
   for (const item of versions) {
     const option = document.createElement("option"); option.value = item.id; option.dataset.document = item.document_id;
     option.dataset.job = item.job_id || "";
-    option.textContent = `${item.source_file} | ${item.is_current ? "CURRENT" : "OLDER"} | ${item.state} | ${item.approved_chunks}/${item.chunks} accepted | ${item.id.slice(0,8)}`;
+    option.textContent = `${item.source_file} | ${item.is_review_target ? "LATEST SOURCE" : "OLDER SOURCE"}${item.is_current ? " · PUBLISHED" : ""} | ${item.state} | ${item.approved_chunks}/${item.chunks} accepted | ${item.id.slice(0,8)}`;
     picker.append(option);
   }
   picker.value = value("version");
@@ -287,17 +287,19 @@ async function loadInspection() {
   el("document").value = inspection.version.document_id;
   const listed=libraryVersions.find(item=>item.id===value("version"));
   if(listed) Object.assign(listed,{state:inspection.version.state,is_current:inspection.version.is_current,
+    is_review_target:inspection.version.is_review_target,
     chunks:inspection.total_chunks,approved_chunks:inspection.status_counts?.approved || 0,
     held_chunks:inspection.status_counts?.pending || 0});
   el("selectedName").textContent=inspection.version.source_file;
-  el("selectedStatus").textContent=`${friendlyState(inspection.version.state)} · ${inspection.version.is_current ? "current version" : "not the current version"}. Sharing is a separate action.`;
+  el("selectedStatus").textContent=`${friendlyState(inspection.version.state)} · ${inspection.version.is_review_target ? "latest source for review" : "older source version"} · ${inspection.version.is_current ? "currently published" : "not yet published"}.`;
   renderDocuments(); renderReviewCounts();
-  el("reviewSummary").textContent=`${inspection.version.source_file} · ${inspection.total_chunks} total passages · ${inspection.version.is_current ? "current source version" : "not the current source version"}`;
+  el("reviewSummary").textContent=`${inspection.version.source_file} · ${inspection.total_chunks} total passages · ${inspection.version.is_review_target ? "latest source for review" : "older source version"}`;
   const states={};
   for (const job of inspection.index_jobs.filter(job=>job.model_version===selectedModel())) states[job.state]=(states[job.state] || 0)+Number(job.chunks);
   el("indexSummary").textContent=Object.entries(states).map(([state,count])=>`${count} ${state}`).join(" · ") || "No index jobs for this processing mode yet. Accept evidence first, then index it with the intended provider.";
   show("versionInfo", {source: inspection.version.source_file, state: inspection.version.state,
-    current: inspection.version.is_current, total_chunks: inspection.total_chunks,
+    current: inspection.version.is_current, review_target: inspection.version.is_review_target,
+    total_chunks: inspection.total_chunks,
     source_sha256: inspection.version.source_sha256, parser_version: inspection.version.parser_version,
     index_jobs: inspection.index_jobs});
   const filtered=inspection.filtered_chunks ?? inspection.total_chunks;
@@ -377,13 +379,13 @@ function renderWholeReview(summary) {
   panel.hidden=!summary.pending || inspection.version.document_class==="schedule";
   el("confirmWholeReview").checked=false;
   if(!panel.hidden) {
-    el("wholeReviewSummary").textContent=summary.is_current
-      ? `${summary.pending} pending passages in this current version. ${summary.approved} already accepted, ${summary.rejected} rejected, and ${summary.excluded} excluded.`
-      : `This is an older version with ${summary.pending} pending passages. Select the current version before reviewing or publishing.`;
+    el("wholeReviewSummary").textContent=summary.is_review_target
+      ? `${summary.pending} pending passages in the latest source version. ${summary.approved} already accepted, ${summary.rejected} rejected, and ${summary.excluded} excluded.`
+      : `This is an older version with ${summary.pending} pending passages. Select the latest source version before reviewing.`;
     warnings.replaceChildren();
-    if(!summary.is_current) {
+    if(!summary.is_review_target) {
       const stale=document.createElement("p");stale.className="error";
-      stale.textContent="This version is not current. Whole-document approval is disabled because a newer source version exists.";warnings.append(stale);
+      stale.textContent="This version is not the latest reviewable source. Whole-document approval is disabled because a newer source version exists.";warnings.append(stale);
     }
     const entries=Object.entries(summary.warnings || {});
     if(summary.source_check_required) {

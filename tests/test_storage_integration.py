@@ -444,7 +444,7 @@ class StorageIntegrationTests(TestCase):
         first = self.store.submit(self.tenant, source, self.settings.data_dir)
         process_ingestion(self.store, self.settings, first["job_id"])
         summary = self.store.review_summary(self.tenant, first["version_id"])
-        self.assertTrue(summary["is_current"])
+        self.assertTrue(summary["is_review_target"])
         self.assertGreater(summary["pending"], 0)
         reviewed = self.store.approve_pending_document(self.tenant, first["version_id"],
             summary["pending"], "tester", "Whole source checked in integration test")
@@ -459,7 +459,7 @@ class StorageIntegrationTests(TestCase):
         replacement.save(changed)
         second = self.store.submit(self.tenant, changed, self.settings.data_dir, first["document_id"])
         process_ingestion(self.store, self.settings, second["job_id"])
-        with self.assertRaisesRegex(ValueError, "not the current source version"):
+        with self.assertRaisesRegex(ValueError, "not the latest reviewable source version"):
             self.store.approve_pending_document(self.tenant, first["version_id"],
                 max(1, summary["pending"]), "tester", "Must not apply to stale source")
 
