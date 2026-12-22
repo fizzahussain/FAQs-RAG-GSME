@@ -15,6 +15,19 @@ for (const id of authEmailIds) {
     for (const otherId of authEmailIds) if (otherId !== id) $(otherId).value = value;
   });
 }
+for (const toggle of document.querySelectorAll("[data-password-toggle]")) {
+  toggle.addEventListener("click", () => {
+    const input = $(toggle.dataset.passwordToggle);
+    const visible = input.type === "password";
+    input.type = visible ? "text" : "password";
+    toggle.classList.toggle("is-visible", visible);
+    toggle.setAttribute("aria-pressed", String(visible));
+    const action = visible ? "Hide" : "Show";
+    const name = toggle.dataset.passwordName || "password";
+    toggle.setAttribute("aria-label", `${action} ${name}`);
+    toggle.title = `${action} ${name}`;
+  });
+}
 if (adminSignInOnly) {
   $("company-signin-title").textContent = "Admin sign in";
   $("company-signin-intro").textContent = "Use an account that has already been assigned Admin access. New accounts start as Members and cannot open this workspace.";
