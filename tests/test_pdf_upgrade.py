@@ -20,6 +20,42 @@ from gsme_rag.parsing.schedules import resolve_schedule_kind
 
 
 class PdfUpgradeTests(unittest.TestCase):
+    def test_inferred_pdf_faq_table_does_not_blanket_hold_answered_rows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "faq-table.pdf"
+            with pymupdf.open() as pdf:
+                page = pdf.new_page(width=600, height=420)
+                questions = [
+                    "1 Will Muse support projects from commercial companies?",
+                    "2 What services can customers request?",
+                    "3 Where can customers find schedule details?",
+                ]
+                answers = [
+                    ["Yes, Muse supports commercial projects.",
+                     "Customers receive responsive technical support."],
+                    ["Customers can request design and tapeout support.",
+                     "The team explains the available service options."],
+                    ["Current details are published on the Muse website.",
+                     "Contact Muse for help with a specific project."],
+                ]
+                for index, question in enumerate(questions):
+                    y = 100 + index * 100
+                    page.insert_text((35, y), question, fontname="hebo", fontsize=12)
+                    for offset, answer in enumerate(answers[index]):
+                        page.insert_text((250, y + 4 + offset * 16), answer, fontsize=11)
+                pdf.save(path)
+
+            parsed = parse_to_markdown(path, pdf_backend="native")
+            chunks = chunk_markdown(parsed.markdown, path.name, content_route="faq").chunks
+
+            self.assertEqual(parsed.strategy_used, "pdf_table_layout_to_markdown")
+            self.assertNotIn("review-required: inferred-pdf-table", parsed.markdown)
+            target = next(chunk for chunk in chunks
+                          if "Will Muse support projects from commercial companies?" in chunk.text)
+            self.assertIn("Yes, Muse supports commercial projects.", target.text)
+            self.assertFalse(target.review_required)
+            self.assertIn("pdf_table_inferred", [warning.code for warning in parsed.warnings])
+
     def test_diagram_labels_without_prose_remain_review_marked(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "diagram-labels.pdf"

@@ -22,25 +22,40 @@ from gsme_rag.parsing.schedules import resolve_schedule_kind, is_schedule_header
 from gsme_rag.version import PARSER_VERSION
 from gsme_rag.parsing.profile import source_profile
 from gsme_rag.parsing.links import missing_link_reference
+from gsme_rag.text import normalize_inline
 
 
 POINT_NAMESPACE = UUID("09e8281a-b989-43ae-ac31-f6b6990f3a14")
 
 
 def _page_warning_codes(parsed, chunk: MarkdownChunk) -> list[str]:
-    """Attach only page-located warnings; the manifest retains every raw warning."""
+    """Attach page warnings only to their affected extraction unit when known.
+
+    The raw warning manifest is retained unchanged. FAQ table gaps include the
+    question text so an empty answer cell does not taint every row on its page.
+    """
     codes = {"link_target_missing"} if missing_link_reference(chunk.text) else set()
     if chunk.source_page_start is None:
         return sorted(codes)
     last = chunk.source_page_end or chunk.source_page_start
-    codes |= {
-        warning.code
-        for warning in parsed.warnings
-        if warning.code != "link_target_missing"
-        and (warning.code != "text_fidelity_region_needs_review" or chunk.review_required)
-        and (match := re.match(r"page (\d+)(?:\b|;)", warning.location or ""))
-        and chunk.source_page_start <= int(match.group(1)) <= last
-    }
+    for warning in parsed.warnings:
+        if warning.code == "link_target_missing":
+            continue
+        if warning.code == "text_fidelity_region_needs_review" and not chunk.review_required:
+            continue
+        match = re.match(r"page (\d+)(?:\b|;)", warning.location or "")
+        if not match or not chunk.source_page_start <= int(match.group(1)) <= last:
+            continue
+        if warning.code == "missing_table_answer":
+            question_match = re.search(r"; question:\s*(.+)$", warning.location or "")
+            # New warnings are row-specific. Legacy warnings without a question
+            # remain page-wide so an old ambiguous extraction fails closed.
+            if question_match:
+                warning_question = normalize_inline(question_match.group(1)).casefold()
+                chunk_question = normalize_inline(chunk.faq_question or "").casefold()
+                if not chunk_question or chunk_question != warning_question:
+                    continue
+        codes.add(warning.code)
     return sorted(codes)
 
 

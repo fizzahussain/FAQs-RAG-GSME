@@ -251,7 +251,7 @@ def _table_markdown(lines: list[_Line], page_width: float) -> tuple[str, list[Pa
                 ParseWarning(
                     code="missing_table_answer",
                     message=f"No answer text was found beside: {question_text}",
-                    location=f"page {question['page']}",
+                    location=f"page {question['page']}; question: {question_text}",
                 )
             )
         rows.append(
@@ -1124,8 +1124,10 @@ def _parse_pdf_to_markdown(
                 ),
             )
         )
-        markdown = finish_markdown(["<!-- pdf-table-layout -->\n<!-- review-required: inferred-pdf-table -->\n"
-                                    + table + "\n<!-- review-end -->"])
+        # Keep inferred-table provenance as a warning, but do not blanket-hold
+        # every clean FAQ row. Row-specific extraction gaps are preserved in
+        # the warning manifest and scoped to their question by storage policy.
+        markdown = finish_markdown(["<!-- pdf-table-layout -->\n" + table])
         strategy = "pdf_table_layout_to_markdown"
     else:
         markdown = _layout_markdown(lines)

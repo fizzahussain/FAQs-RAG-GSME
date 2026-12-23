@@ -96,6 +96,41 @@ class StorageBoundaryTests(TestCase):
         self.assertEqual(_review_warning_codes(missing.text, stored), ["link_target_missing", "table_inferred"])
         self.assertEqual(stored, ["table_inferred", "link_target_missing"])
 
+    def test_missing_inferred_pdf_faq_answer_is_scoped_to_its_question(self):
+        from gsme_rag.storage.acceptance import clean_text_eligible
+        from gsme_rag.storage.postgres import _page_warning_codes
+
+        parsed = SimpleNamespace(warnings=[
+            ParseWarning(
+                "missing_table_answer",
+                "No answer text was found beside: I have some questions, who do I contact?",
+                "page 1; question: I have some questions, who do I contact?",
+            ),
+            ParseWarning("pdf_table_inferred", "FAQ columns inferred from positions"),
+        ])
+        answered = MarkdownChunk(
+            "answered", 0,
+            "Question: Will Muse support projects from commercial companies?\n\n"
+            "Answer: Yes! We have several commercial customers.",
+            "table_row", "FAQs Table Format.pdf", [],
+            source_page_start=1, source_page_end=1,
+        )
+        missing = MarkdownChunk(
+            "missing", 1,
+            "Question: I have some questions, who do I contact?\n\nAnswer:",
+            "table_row", "FAQs Table Format.pdf", [],
+            source_page_start=1, source_page_end=1,
+        )
+
+        answered_codes = _page_warning_codes(parsed, answered)
+        missing_codes = _page_warning_codes(parsed, missing)
+        self.assertEqual(answered_codes, [])
+        self.assertEqual(missing_codes, ["missing_table_answer"])
+        self.assertTrue(clean_text_eligible(answered.text, answered.chunk_type,
+                                            answered.review_required, warning_codes=answered_codes))
+        self.assertFalse(clean_text_eligible(missing.text, missing.chunk_type,
+                                             missing.review_required, warning_codes=missing_codes))
+
     def test_page_warning_codes_keep_raw_manifest_separate(self):
         from gsme_rag.storage.postgres import _page_warning_codes
 
