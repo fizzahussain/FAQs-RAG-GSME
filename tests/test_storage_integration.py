@@ -67,6 +67,19 @@ class StorageIntegrationTests(TestCase):
         self._approved_faq(self.other)
         self.assertEqual(self.provider.calls, initial_calls + 1)
 
+    def test_operator_removal_revokes_active_library_without_deleting_audit_source(self):
+        submitted = self._approved_faq()
+        removed = self.store.remove_document(self.tenant, submitted["version_id"], "test-operator")
+        self.assertEqual(removed["source_file"], "synthetic_reviewed_faq.docx")
+        self.assertEqual(self.store.list_versions(self.tenant), [])
+        with self.store.connect() as db:
+            original = Path(db.execute(
+                "SELECT original_path FROM document_versions WHERE id=%s", (submitted["version_id"],)
+            ).fetchone()["original_path"])
+        self.assertTrue(original.is_file())
+        self.assertEqual(search_evidence(self.store, self.vectors, self.provider, self.settings,
+                                         self.tenant, "synthetic approval deadline"), [])
+
     def setUp(self):
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

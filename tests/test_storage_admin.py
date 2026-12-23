@@ -23,6 +23,21 @@ ENABLED = isolated_services(DB, QDRANT)
 
 
 class AdminBoundaryTests(TestCase):
+    def test_manual_ingestion_is_queued_instead_of_blocking_upload_request(self):
+        job_id = str(uuid4())
+        store = Mock()
+        store.job_status.return_value = {"state": "queued"}
+        with patch.dict(os.environ, {"GSME_REVIEW_AUTH_TOKEN": TOKEN}), \
+             patch("gsme_rag.storage.admin.process_ingestion") as process:
+            with TestClient(create_admin_app(self.settings, store), base_url="http://127.0.0.1:8010",
+                            client=("127.0.0.1", 1234)) as client:
+                response = client.post("/api/ingest", headers={"X-GSME-Token": TOKEN}, json={
+                    "tenant": "workspace", "job_id": job_id,
+                })
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json(), {"job_id": job_id, "state": "queued"})
+        process.assert_called_once_with(store, self.settings, job_id)
+
     def test_original_pdf_preview_is_authenticated_hash_checked_and_page_scoped(self):
         import pymupdf
         from hashlib import sha256
@@ -100,6 +115,32 @@ class AdminBoundaryTests(TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.json()["visibility"], "company_schedule")
                 share.assert_called_once_with(store, "local-test", document, version, schedule=True)
+
+    def test_document_removal_requires_operator_token_and_authorized_reviewer(self):
+        tenant, version = "workspace", str(uuid4())
+        store = Mock()
+        store.remove_document.return_value = {"document_id": str(uuid4()), "source_file": "faq.pdf"}
+        with patch.dict(os.environ, {"GSME_REVIEW_AUTH_TOKEN": TOKEN, "GSME_AUTHORIZED_REVIEWERS": "alice"}):
+            with TestClient(create_admin_app(self.settings, store), base_url="http://127.0.0.1:8010",
+                            client=("127.0.0.1", 1234)) as client:
+                path = f"/api/documents/{version}?tenant={tenant}"
+                headers = {"X-GSME-Token": TOKEN}
+                self.assertEqual(client.delete(path + "&reviewer=alice").status_code, 401)
+                self.assertEqual(client.delete(path + "&reviewer=mallory", headers=headers).status_code, 403)
+                store.remove_document.assert_not_called()
+                response = client.delete(path + "&reviewer=alice", headers=headers)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["status"], "removed")
+                store.remove_document.assert_called_once_with(tenant, version, "alice")
+
+    def test_document_library_renders_admin_delete_control(self):
+        with patch.dict(os.environ, {"GSME_REVIEW_AUTH_TOKEN": TOKEN}):
+            with TestClient(create_admin_app(self.settings, Mock()), base_url="http://127.0.0.1:8010",
+                            client=("127.0.0.1", 1234)) as client:
+                script = client.get("/assets/console.js")
+                self.assertEqual(script.status_code, 200)
+                self.assertIn('className="document-delete"', script.text)
+                self.assertIn("website_managed_schedule", script.text)
 
     def test_request_vector_clients_close_on_success_and_failures(self):
         tenant, version, document = "t", str(uuid4()), str(uuid4())
@@ -278,7 +319,10 @@ class AdminIntegrationTests(TestCase):
                     self.assertEqual(submitted["state"], "queued")
                     ingestion = client.post("/api/ingest", headers=headers, json={
                         "tenant": tenant, "job_id": submitted["job_id"]})
-                    self.assertEqual(ingestion.json()["state"], "review_needed")
+                    self.assertEqual(ingestion.status_code, 202)
+                    self.assertEqual(ingestion.json()["state"], "queued")
+                    self.assertEqual(client.get(f"/api/status/{submitted['job_id']}?tenant={tenant}",
+                                                headers=headers).json()["state"], "review_needed")
                     version_id = submitted["version_id"]
                     inspection = client.get(f"/api/inspect/{version_id}?tenant={tenant}",
                                             headers=headers).json()

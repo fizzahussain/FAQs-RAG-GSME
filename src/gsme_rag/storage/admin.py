@@ -21,7 +21,7 @@ from datetime import date
 from collections import deque
 from contextlib import contextmanager
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile, Query
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile, Query
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, AfterValidator, StringConstraints
@@ -327,6 +327,20 @@ def create_admin_app(settings: Settings | None = None, store: EvidenceStore | No
     def versions(tenant: Tenant, limit: int = Query(default=50, ge=1, le=100)):
         return _safe(lambda: store.list_versions(tenant, limit))
 
+    @app.delete("/api/documents/{version_id}", dependencies=[Depends(authorize)])
+    def remove_document(version_id: Identifier, tenant: Tenant,
+                        reviewer: str = Query(min_length=1, max_length=120)):
+        reviewers = {item.strip() for item in os.getenv("GSME_AUTHORIZED_REVIEWERS", "").split(",")}
+        if reviewer not in reviewers or not reviewer:
+            raise HTTPException(403, "Reviewer is not on the local authorized list")
+        result = _safe(lambda: store.remove_document(tenant, version_id, reviewer))
+        if not result:
+            raise HTTPException(404, "Document is no longer in this library")
+        emit("library.document.removed", tenant=tenant, document_id=result["document_id"],
+             version_id=version_id, reviewer=reviewer)
+        return {"status": "removed", "source_file": result["source_file"],
+                "message": "Removed from the active library and search. Original and audit evidence are retained for recovery."}
+
     @app.get("/api/jobs", dependencies=[Depends(authorize)])
     def jobs(tenant: Tenant, limit: int = Query(default=50, ge=1, le=100)):
         return _safe(lambda: store.list_jobs(tenant, limit))
@@ -503,11 +517,14 @@ def create_admin_app(settings: Settings | None = None, store: EvidenceStore | No
             return _safe(lambda: store.submit(tenant, path, settings.data_dir,
                                               document_id or None, schedule_kind or None))
 
-    @app.post("/api/ingest", dependencies=[Depends(authorize)])
-    def ingest(body: JobRequest):
-        if not store.job_status(body.tenant, body.job_id):
+    @app.post("/api/ingest", status_code=202, dependencies=[Depends(authorize)])
+    def ingest(body: JobRequest, background: BackgroundTasks):
+        job = store.job_status(body.tenant, body.job_id)
+        if not job:
             raise HTTPException(404, "Job not found for tenant")
-        return process_ingestion(store, settings, body.job_id) or {"state": "no_queued_job"}
+        if job["state"] == "queued":
+            background.add_task(process_ingestion, store, settings, body.job_id)
+        return {"job_id": body.job_id, "state": job["state"]}
 
     @app.post("/api/retry", dependencies=[Depends(authorize)])
     def retry(body: JobRequest):

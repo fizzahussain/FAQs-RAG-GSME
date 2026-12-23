@@ -74,6 +74,18 @@ async function api(path, options = {}) {
 async function json(path, body) {
   return (await api(path, body ? {method: "POST", body: JSON.stringify(body)} : {})).json();
 }
+async function startAndWaitForIngestion(jobId, tenant) {
+  const request={tenant,job_id:jobId};
+  await json("ingest",request);
+  for(let attempt=0;attempt<450;attempt++) {
+    await new Promise(resolve=>setTimeout(resolve,2000));
+    const status=await json("status/"+encodeURIComponent(jobId)+"?tenant="+encodeURIComponent(tenant));
+    show("jobs",status);
+    if(["ready","review_needed","failed"].includes(status.state)) return status;
+    el("message").textContent="The server is still parsing this document. You can keep this page open; progress is checked automatically.";
+  }
+  return null;
+}
 function show(id, data) { el(id).textContent = typeof data === "string" ? data : JSON.stringify(data, null, 2); }
 function identifiers() { return {tenant: value("tenant"), version_id: value("version"), document_id: value("document"), provider: value("provider")}; }
 function versionPath(action) { return action + "/" + encodeURIComponent(value("version")) + "?tenant=" + encodeURIComponent(value("tenant")); }
@@ -159,7 +171,37 @@ function renderDocuments() {
     review.dataset.operatorAction="review"; review.onclick=()=>run(()=>openVersion(item));
     const update=document.createElement("button"); update.className="secondary"; update.textContent="Update"; update.dataset.operatorAction="update";
     update.onclick=()=>run(async()=>{await openVersion(item,"documents"); beginReplacement();});
-    card.append(name,state,meta,review,update); root.append(card);
+    const remove=document.createElement("button"); remove.className="document-delete"; remove.type="button";
+    remove.setAttribute("aria-label","Delete "+item.source_file);
+    const trash=document.createElementNS("http://www.w3.org/2000/svg","svg");
+    trash.setAttribute("viewBox","0 0 24 24");trash.setAttribute("aria-hidden","true");
+    const shape=document.createElementNS("http://www.w3.org/2000/svg","path");
+    shape.setAttribute("d","M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5");
+    trash.append(shape);remove.append(trash);
+    remove.title=item.website_managed_schedule
+      ? "Muse website schedules are refreshed automatically and cannot be deleted here."
+      : "Remove this file from the active library and search.";
+    remove.disabled=Boolean(item.website_managed_schedule);
+    remove.onclick=()=>run(async()=>{
+      if(item.website_managed_schedule) throw new Error("Muse website schedules are refreshed automatically and cannot be deleted here.");
+      const reviewer=value("reviewer");
+      if(!reviewer) throw new Error("Enter your authorized reviewer name before deleting a file.");
+      if(!window.confirm(`Remove ${item.source_file} from the active library and search? Original and audit evidence will be retained for recovery.`)) return "No document was removed.";
+      const target=item.current_version_id || item.id;
+      const query=new URLSearchParams({tenant:value("tenant"),reviewer});
+      const result=await (await api("documents/"+encodeURIComponent(target)+"?"+query,{method:"DELETE"})).json();
+      if(inspection?.version.document_id===item.document_id) {
+        inspection=null;clearPreview();offset=0;nextOffset=null;
+        for(const id of ["version","document","job"]) el(id).value="";
+        el("selectedName").textContent="No document selected";
+        el("selectedStatus").textContent="Open a document from the library above.";
+        el("reviewSummary").textContent="Open a document from the library above.";
+        el("reviewCounts").replaceChildren();el("chunks").replaceChildren();
+      }
+      await loadVersions();
+      return result.message;
+    });
+    card.append(name,state,meta,review,update,remove); root.append(card);
   }
   if(!root.children.length) {const empty=document.createElement("p"); empty.className="empty-state"; empty.textContent=query ? "No document names match." : "No documents yet. Choose Add document to get started.";root.append(empty);}
   const note=document.createElement("p"); note.className="muted"; note.textContent="Latest 100 versions · One card per document · Use Version history for earlier versions."; root.append(note);
@@ -243,9 +285,10 @@ async function loadJobs() {
     if(job.state==="failed") {
       const retry=document.createElement("button");retry.className="secondary";retry.textContent="Retry local parsing";retry.dataset.operatorAction="retry-job";
       retry.onclick=()=>run(async()=>{
-        const body={tenant:value("tenant"),job_id:job.id};
-        await json("retry",body);const result=await json("ingest",body);await loadJobs();
-        return result.state==="failed" ? "Parsing failed again. Open technical job details for its stored error." : "Parsing retried. Open the document to check evidence before indexing; no external embedding was requested.";
+        const tenant=value("tenant");
+        await json("retry",{tenant,job_id:job.id});
+        const result=await startAndWaitForIngestion(job.id,tenant);await loadJobs();
+        return !result ? "Parsing is still running on the server. Refresh jobs later; the upload remains saved." : result.state==="failed" ? "Parsing failed again. Open technical job details for its stored error." : "Parsing retried. Open the document to check evidence before indexing; no external embedding was requested.";
       });card.append(retry);
     }
     card.append(details);root.append(card);
@@ -471,9 +514,13 @@ el("submit").onclick = () => run(async () => {
   el("external").checked = false;
   offset = 0; inspection = null; el("chunks").replaceChildren();
   if (result.job_id && !result.no_op) {
-    el("message").textContent="Parsing the uploaded document. Large PDFs may take several minutes...";
-    const parsed=await json("ingest",{tenant:value("tenant"),job_id:result.job_id}); show("jobs",parsed);
-    if (parsed.state==="failed") throw new Error("Parsing failed. Open parsing tools / job response for details.");
+    el("message").textContent="Parsing has started on the server. Large PDFs can take several minutes. This page will check progress without keeping the upload request open.";
+    const parsed=await startAndWaitForIngestion(result.job_id,value("tenant"));
+    if(parsed?.state==="failed") throw new Error("Parsing failed. Open Jobs & logs and check the technical job details.");
+    if(!parsed || !["ready","review_needed"].includes(parsed.state)) {
+      el("message").textContent="Parsing is still running on the server. Open Jobs & logs and select Refresh jobs later; the upload remains saved.";
+      await loadVersions(); return "Upload saved. Parsing continues on the server.";
+    }
   }
   await loadVersions(); await loadInspection();
   if (inspection.version.document_class==="schedule") {
@@ -490,7 +537,7 @@ el("submit").onclick = () => run(async () => {
   showScreen("review");
   return "Document ready for source review. No chunks have been automatically approved.";
 });
-el("ingest").onclick = () => run(async () => { show("jobs", await json("ingest", {tenant:value("tenant"), job_id:value("job")})); offset = 0; await loadInspection(); });
+el("ingest").onclick = () => run(async () => { const status=await startAndWaitForIngestion(value("job"),value("tenant")); offset = 0; await loadInspection(); return status ? `Parsing finished: ${status.state}.` : "Parsing is still running on the server; refresh the job status later."; });
 el("retry").onclick = () => run(async () => show("jobs", await json("retry", {tenant:value("tenant"), job_id:value("job")})));
 el("jobStatus").onclick = () => run(async () => show("jobs", await json("status/" + encodeURIComponent(value("job")) + "?tenant=" + encodeURIComponent(value("tenant")))));
 el("versions").onclick = () => run(loadVersions);

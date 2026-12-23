@@ -336,6 +336,9 @@ class EvidenceStore:
             return db.execute(
                 """SELECT v.id, v.document_id, v.source_file, v.source_sha256,
                    v.state, v.created_at, v.document_class,j.id AS job_id,
+                   d.current_version_id,
+                   EXISTS(SELECT 1 FROM muse_schedule_sources ms
+                          WHERE ms.document_id=d.id AND ms.tenant_id=d.tenant_id) AS website_managed_schedule,
                    COALESCE(d.current_version_id = v.id,false) AS is_current,
                    (v.state NOT IN ('failed','superseded') AND NOT EXISTS (
                        SELECT 1 FROM document_versions newer
@@ -351,10 +354,48 @@ class EvidenceStore:
                     AND c.evidence_status='pending') AS held_chunks
                    FROM document_versions v JOIN documents d ON d.id=v.document_id
                    LEFT JOIN ingestion_jobs j ON j.version_id=v.id
-                   WHERE d.tenant_id=%s ORDER BY is_review_target DESC, is_current DESC,
+                   WHERE d.tenant_id=%s AND (d.current_version_id IS NOT NULL OR v.state<>'superseded')
+                   ORDER BY is_review_target DESC, is_current DESC,
                      v.created_at DESC, v.id DESC LIMIT %s""",
                 (tenant_id, limit),
             ).fetchall()
+
+    def remove_document(self, tenant_id: str, version_id: str, reviewer: str) -> dict | None:
+        """Remove a manually managed document from the active library.
+
+        Originals and evidence remain available for audit/recovery, but active
+        publication and indexing are revoked atomically. Website schedule feeds
+        are excluded because the collector would recreate them on its next run.
+        """
+        if not tenant_id.strip() or not reviewer.strip():
+            raise ValueError("Tenant and authorized reviewer are required")
+        with self.connect() as db:
+            row = db.execute("""SELECT d.id,d.current_version_id,v.source_file,
+                    EXISTS(SELECT 1 FROM muse_schedule_sources ms
+                           WHERE ms.document_id=d.id AND ms.tenant_id=d.tenant_id) AS website_managed
+                FROM documents d JOIN document_versions v ON v.document_id=d.id
+                WHERE d.tenant_id=%s AND v.id=%s FOR UPDATE OF d""",
+                (tenant_id, version_id)).fetchone()
+            if not row:
+                return None
+            if row["website_managed"]:
+                raise ValueError("Muse website schedules are refreshed automatically and cannot be deleted here")
+            document_id = row["id"]
+            db.execute("""UPDATE ingestion_jobs SET state='failed',claimed_at=NULL,hosted_auto_process=false,
+                    last_error='Document removed by administrator',updated_at=now()
+                WHERE document_id=%s AND tenant_id=%s""", (document_id, tenant_id))
+            db.execute("""UPDATE index_jobs SET state='superseded',updated_at=now()
+                WHERE chunk_id IN (SELECT c.id FROM evidence_chunks c JOIN document_versions v ON v.id=c.version_id
+                    WHERE v.document_id=%s) AND state<>'superseded'""", (document_id,))
+            db.execute("UPDATE document_versions SET state='superseded' WHERE document_id=%s", (document_id,))
+            db.execute("UPDATE documents SET current_version_id=NULL WHERE id=%s AND tenant_id=%s",
+                       (document_id, tenant_id))
+            db.execute("DELETE FROM document_access WHERE document_id=%s AND tenant_id=%s",
+                       (document_id, tenant_id))
+            db.execute("""INSERT INTO company_action_audit(tenant_id,actor_subject,action,target_id)
+                VALUES(%s,%s,'document.operator.removed',%s)""",
+                (tenant_id, "operator:" + reviewer, str(document_id)))
+            return {"document_id": str(document_id), "source_file": row["source_file"]}
 
     def list_jobs(self, tenant_id: str, limit: int = 50) -> list[dict]:
         """Read-only operator queue, scoped before counts and pagination."""
