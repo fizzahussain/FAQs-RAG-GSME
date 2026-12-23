@@ -148,6 +148,61 @@ class HostedIdentityTests(TestCase):
 
 
 class HostedResourceTests(TestCase):
+    def test_only_workspace_admin_can_remove_shared_faq_from_library(self):
+        store = Mock()
+        store.connect.return_value = MagicMock()
+        settings = Settings("unused", "unused", Path("data"))
+        version = str(uuid4())
+        def owner(token):
+            return Principal("google:owner")
+        with patch.dict(os.environ, {"GSME_COMPANY_ADMIN_SUBJECTS": "google:owner"}), \
+             patch.object(AccessStore, "remove_shared_document", return_value=True) as remove_shared:
+            with TestClient(create_hosted_app(settings, store=store, verifier=owner, auto_worker=False),
+                            base_url="http://127.0.0.1:8020") as client:
+                response = client.delete(f"/api/documents/{version}", headers={"Authorization": "Bearer test"})
+                self.assertEqual(response.status_code, 200, response.text)
+                remove_shared.assert_called_once_with(version)
+
+        member_store = Mock()
+        member_db = MagicMock()
+        def member_execute(sql, *args):
+            result = MagicMock()
+            result.fetchone.return_value = (
+                None if "SELECT role FROM company_members" in sql else {"requests": 1}
+            )
+            return result
+        member_db.execute.side_effect = member_execute
+        member_store.connect.return_value = MagicMock()
+        member_store.connect.return_value.__enter__.return_value = member_db
+        member_store.connect.return_value.__exit__.return_value = False
+        def member(token):
+            return Principal("google:member")
+        with patch.dict(os.environ, {"GSME_COMPANY_ADMIN_SUBJECTS": "google:owner"}), \
+             patch.object(AccessStore, "remove_shared_document") as remove_shared, \
+             patch.object(AccessStore, "remove_owned_document", return_value=False):
+            with TestClient(create_hosted_app(settings, store=member_store, verifier=member, auto_worker=False),
+                            base_url="http://127.0.0.1:8020", client=("127.0.0.2", 1234)) as client:
+                response = client.delete(f"/api/documents/{version}", headers={"Authorization": "Bearer test"})
+                self.assertEqual(response.status_code, 404)
+                remove_shared.assert_not_called()
+
+    def test_document_list_exposes_shared_delete_only_to_workspace_admin(self):
+        settings = Settings("unused", "unused", Path("data"))
+        version = str(uuid4())
+        shared_row = {"version_id": version, "visibility": "company_faq", "deletion_protected": False,
+                      "website_managed_schedule": False,
+                      "automatic_processing": False, "processing_error": None}
+        store = Mock()
+        store.connect.return_value = MagicMock()
+        def verifier(token):
+            return Principal("google:owner")
+        with patch.dict(os.environ, {"GSME_COMPANY_ADMIN_SUBJECTS": "google:owner"}), \
+             patch.object(AccessStore, "visible_documents", return_value=[dict(shared_row)]):
+            with TestClient(create_hosted_app(settings, store=store, verifier=verifier, auto_worker=False),
+                            base_url="http://127.0.0.1:8020") as client:
+                response = client.get("/api/documents", headers={"Authorization": "Bearer test"})
+                self.assertTrue(response.json()["documents"][0]["can_delete_shared"])
+
     def test_local_failures_have_safe_actionable_json_and_stream_messages(self):
         from gsme_rag.hosted.app import LOCAL_SEARCH_ERRORS
         store = Mock();store.connect.return_value = MagicMock()
@@ -581,6 +636,29 @@ class HostedIsolationTests(TestCase):
             self.assertTrue(Path(row["original_path"]).is_file())
             job = db.execute("SELECT id FROM ingestion_jobs WHERE version_id=%s", (version,)).fetchone()
         self.assertFalse(self.store.retry_job(self.tenant, str(job["id"])))
+
+    def test_workspace_admin_can_remove_shared_faq_but_keeps_audit_artifacts(self):
+        headers = {"Authorization": "Bearer alice", "X-GSME-Session": "1"}
+        with patch.dict(os.environ, {"GSME_COMPANY_ADMIN_SUBJECTS": "google:alice"}):
+            listed = self.client.get("/api/documents", headers=headers)
+            self.assertEqual(listed.status_code, 200, listed.text)
+            shared = next(row for row in listed.json()["documents"]
+                          if row["version_id"] == self.faq["version_id"])
+            self.assertTrue(shared["can_delete_shared"])
+            response = self.client.delete(f"/api/documents/{self.faq['version_id']}", headers=headers)
+            self.assertEqual(response.status_code, 200, response.text)
+
+        self.assertEqual(self.client.get(f"/api/source/{self.faq['version_id']}", headers=headers).status_code, 404)
+        self.assertNotIn(self.faq["version_id"], str(self.client.get("/api/documents", headers=headers).json()))
+        with self.store.connect() as db:
+            version = db.execute("SELECT state,original_path FROM document_versions WHERE id=%s",
+                                 (self.faq["version_id"],)).fetchone()
+            audit = db.execute("""SELECT action FROM company_action_audit
+                WHERE tenant_id=%s AND actor_subject='google:alice' AND target_id=%s
+                ORDER BY created_at DESC LIMIT 1""", (self.tenant, self.faq["document_id"])).fetchone()
+            self.assertEqual(version["state"], "superseded")
+            self.assertTrue(Path(version["original_path"]).is_file())
+            self.assertEqual(audit["action"], "document.shared.removed")
 
     def test_reprocessed_document_appears_once_as_latest_owner_version(self):
         source = Path(self.temp.name) / "revised.docx"

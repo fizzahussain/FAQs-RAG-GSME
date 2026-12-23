@@ -499,7 +499,9 @@ async function library() {
       doc.accepted ? "Text accepted · Not indexed" : stateLabel;
     if (!doc.owned) {
       progress.textContent = "Shared library · " + progress.textContent;
-      progress.title = "Shared library files are managed by the operator. Retry and Delete apply to your own uploads only.";
+      progress.title = doc.can_delete_shared
+        ? "Administrator access: delete removes this shared document from chat and search."
+        : "Shared library files are managed by an administrator. Retry and Delete apply to your own uploads only.";
     }
     if (doc.deletion_protected) progress.title = "Required document: protected from deletion.";
     if (doc.automatic_processing && doc.retry_after_seconds > 0)
@@ -510,22 +512,24 @@ async function library() {
     if (doc.processing_message) progress.title = doc.processing_message;
     if (doc.processing) progress.classList.add("processing");
     card.append(fileLink, progress);
-    if (doc.owned) {
+    if (doc.owned || doc.can_delete_shared) {
       const actions = document.createElement("div"); actions.className = "file-actions";
-      if (doc.state !== "indexed" && !(doc.document_class === "schedule" && doc.state === "approved")) {
+      if (doc.owned && doc.state !== "indexed" && !(doc.document_class === "schedule" && doc.state === "approved")) {
         const retry = document.createElement("button"); retry.type = "button";
         retry.textContent = doc.processing ? "Processing…" : "Retry";
         retry.disabled = doc.processing || doc.automatic_processing || uploadBusy;
         retry.setAttribute("aria-label", "Retry " + doc.source_file);
         retry.onclick = () => resumeAndWatch(doc.version_id).catch(showError); actions.append(retry);
       }
-      if (doc.visibility === "private" && !doc.deletion_protected) {
+      if ((doc.owned && doc.visibility === "private" || doc.can_delete_shared) && !doc.deletion_protected) {
         const remove = document.createElement("button"); remove.type = "button"; remove.textContent = "Delete";
-        remove.disabled = !config.document_actions?.includes("delete_own_upload");
-        if (remove.disabled) remove.title = "Restart the chatbot server to enable upload deletion.";
+        remove.disabled = !config.document_actions?.includes(
+          doc.can_delete_shared ? "delete_shared_document_admin" : "delete_own_upload");
+        if (remove.disabled) remove.title = "Restart the chatbot server to enable document deletion.";
         remove.setAttribute("aria-label", "Delete " + doc.source_file);
         remove.onclick = async () => {
-          if (!confirm(`Remove ${doc.source_file} from chat and search? Original and audit evidence are retained for recovery.`)) return;
+          const scope = doc.can_delete_shared ? "shared library, chat and search" : "chat and search";
+          if (!confirm(`Remove ${doc.source_file} from the ${scope}? Original and audit evidence are retained for recovery.`)) return;
           remove.disabled = true;
           try {
             const epoch = sessionEpoch;

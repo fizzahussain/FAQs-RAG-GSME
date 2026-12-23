@@ -554,7 +554,7 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
                 "muse_schedule_sync": muse_sync_enabled(),
                 "guest_uploads_enabled": hosted.guest_uploads,
                 "uploads_enabled": hosted.guest_uploads or auth.enabled or bool(hosted.google_client_id and hosted.workspace_domains),
-                "document_actions": ["retry", "delete_own_upload"],
+                "document_actions": ["retry", "delete_own_upload", "delete_shared_document_admin"],
                 "public_faqs": hosted.public_faq_guests}
 
     @app.post("/api/session")
@@ -577,7 +577,15 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
     @app.get("/api/documents")
     def documents(scoped=Depends(access)):
         rows = scoped.visible_documents()
+        is_company_admin = (scoped.principal.company_signed_in
+                            and company_roles.role(scoped.principal) == "admin")
         for row in rows:
+            row["can_delete_shared"] = bool(
+                is_company_admin
+                and row["visibility"] in {"company_faq", "company_schedule"}
+                and not row["deletion_protected"]
+                and not row["website_managed_schedule"]
+            )
             row["processing"] = str(row["version_id"]) in processing_versions or row["automatic_processing"]
             row["processing_message"] = UPLOAD_ERROR_MESSAGES.get(row["processing_error"])
         return {"documents": rows[:100], "has_more": len(rows) > 100,
@@ -622,10 +630,15 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
     @app.delete("/api/documents/{version_id}")
     def remove_document(version_id: UUID, scoped=Depends(access)):
         if scoped.principal.company_signed_in:
-            company_roles.require(scoped.principal, "member", "admin")
-        if not scoped.remove_owned_document(str(version_id)):
-            raise HTTPException(404, "Your private upload is unavailable; shared library files cannot be deleted here")
-        emit("hosted.upload.removed", version_id=str(version_id))
+            role = company_roles.require(scoped.principal, "member", "admin")
+        else:
+            role = None
+        removed_shared = role == "admin" and scoped.remove_shared_document(str(version_id))
+        removed_private = not removed_shared and scoped.remove_owned_document(str(version_id))
+        if not removed_shared and not removed_private:
+            raise HTTPException(404, "This document is unavailable or cannot be deleted from this account")
+        emit("hosted.shared_document.removed" if removed_shared else "hosted.upload.removed",
+             version_id=str(version_id))
         return {"status": "removed", "message": "Removed from chat and search. Original and audit evidence retained for recovery."}
 
     def checked_source(version_id, scoped):

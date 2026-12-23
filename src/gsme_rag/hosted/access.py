@@ -94,6 +94,44 @@ class AccessStore:
             db.execute("DELETE FROM document_access WHERE document_id=%s", (document,))
             return True
 
+    def remove_shared_document(self, version):
+        """Let an Admin unpublish and remove a current shared FAQ safely.
+
+        Source files and evidence remain for recovery, while relational access
+        is revoked immediately. Website-managed schedules and protected sources
+        are deliberately excluded from this manual deletion path.
+        """
+        from gsme_rag.hosted.roles import CompanyRoles
+
+        CompanyRoles(self.store, self.tenant).require(self.principal, "admin")
+        with self.store.connect() as db:
+            row = db.execute("""SELECT d.id FROM documents d
+                JOIN document_versions v ON v.document_id=d.id
+                JOIN document_access a ON a.document_id=d.id
+                WHERE d.tenant_id=%s AND a.tenant_id=%s AND v.id=%s
+                AND d.current_version_id=v.id AND a.public_version_id=v.id
+                AND a.visibility IN ('company_faq','company_schedule') AND NOT a.deletion_protected
+                AND NOT EXISTS (SELECT 1 FROM muse_schedule_sources ms
+                    WHERE ms.document_id=d.id AND ms.tenant_id=d.tenant_id)
+                FOR UPDATE OF d,a""",
+                (self.tenant, self.tenant, version)).fetchone()
+            if not row:
+                return False
+            document = row["id"]
+            db.execute("""UPDATE ingestion_jobs SET state='failed',claimed_at=NULL,hosted_auto_process=false,
+                last_error='Shared FAQ removed by administrator',updated_at=now()
+                WHERE version_id IN (SELECT id FROM document_versions WHERE document_id=%s)""", (document,))
+            db.execute("""UPDATE index_jobs SET state='superseded',updated_at=now()
+                WHERE chunk_id IN (SELECT c.id FROM evidence_chunks c JOIN document_versions v
+                ON v.id=c.version_id WHERE v.document_id=%s)""", (document,))
+            db.execute("UPDATE document_versions SET state='superseded' WHERE document_id=%s", (document,))
+            db.execute("UPDATE documents SET current_version_id=NULL WHERE id=%s", (document,))
+            db.execute("DELETE FROM document_access WHERE document_id=%s", (document,))
+            db.execute("""INSERT INTO company_action_audit(tenant_id,actor_subject,action,target_id)
+                VALUES(%s,%s,'document.shared.removed',%s)""",
+                (self.tenant, self.principal.subject, str(document)))
+            return True
+
     def retrieval_scope(self, tenant, model, collection, document=None, category=None, filename=None):
         self._tenant(tenant)
         clause, params = self._clause()
@@ -170,6 +208,8 @@ class AccessStore:
                 (SELECT count(*) FROM evidence_chunks c WHERE c.version_id=v.id AND c.evidence_status='approved') AS accepted,
                 (SELECT count(DISTINCT j.chunk_id) FROM index_jobs j JOIN evidence_chunks c ON c.id=j.chunk_id
                  WHERE c.version_id=v.id AND j.state='indexed') AS indexed,
+                EXISTS (SELECT 1 FROM muse_schedule_sources ms
+                        WHERE ms.document_id=d.id AND ms.tenant_id=d.tenant_id) AS website_managed_schedule,
                 a.visibility,a.deletion_protected,i.hosted_auto_process AS automatic_processing,
                 i.hosted_error_code AS processing_error,
                 CASE WHEN i.hosted_auto_process THEN GREATEST(0,ceil(extract(epoch FROM
