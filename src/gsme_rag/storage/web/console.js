@@ -2,6 +2,29 @@
 const consoleBase = new URL(".", document.currentScript.src).pathname.replace(/\/assets\/$/, "");
 const el = id => document.getElementById(id);
 const value = id => el(id).value.trim();
+el("toggle-admin-navigation").onclick=()=>{
+  const collapsed=document.body.classList.toggle("navigation-collapsed");
+  el("toggle-admin-navigation").setAttribute("aria-expanded",String(!collapsed));
+  el("toggle-admin-navigation").textContent=collapsed ? "Show menu" : "Hide menu";
+};
+el("collapse-sections").onclick=()=>{
+  document.querySelectorAll(".workspace details[open]").forEach(section=>section.open=false);
+};
+function addSectionClose(section) {
+  if(!(section instanceof HTMLDetailsElement) || !section.open || section.querySelector(":scope > .section-close")) return;
+  const button=document.createElement("button");button.type="button";button.className="secondary section-close";
+  button.dataset.uiControl="";button.textContent="Close section";
+  button.onclick=()=>{section.open=false;section.querySelector("summary").focus({preventScroll:true});};
+  section.append(button);
+}
+document.addEventListener("toggle",event=>addSectionClose(event.target),true);
+document.querySelectorAll("details[open]").forEach(addSectionClose);
+document.addEventListener("keydown",event=>{
+  if(event.key!=="Escape") return;
+  const section=document.activeElement?.closest("details[open]");
+  if(section){section.open=false;section.querySelector("summary").focus({preventScroll:true});}
+  else if(!el("previewPanel").hidden){clearPreview();el("source").focus({preventScroll:true});}
+});
 let offset = 0, nextOffset = null, inspection = null, dimension = 1024, connected = false;
 let busy = false, libraryVersions = [], previewUrl = null, previewVersion = null;
 let previewPageUrl=null, previewPage=1, previewIsPdf=false;
@@ -106,7 +129,7 @@ async function run(action) {
 }
 function lockControls() {
   if(!lockedControls) return;
-  document.querySelectorAll("button:not([data-screen]),input,select,textarea").forEach(control=>{
+  document.querySelectorAll("button:not([data-screen]):not([data-ui-control]),input,select,textarea").forEach(control=>{
     if(!lockedControls.has(control)) lockedControls.set(control,control.disabled);
     control.disabled=true;
   });
@@ -233,6 +256,7 @@ function beginReplacement() {
   el("message").textContent="Choose the replacement file, then Ingest document. Older originals stay in version history.";
 }
 function clearPreview() {
+  el("previewPanel").hidden=true;
   el("originalImage").removeAttribute("src");el("originalImage").hidden=true;
   el("originalDownload").removeAttribute("href");el("originalDownload").hidden=true;
   el("openSourceTab").hidden=true;
@@ -254,6 +278,7 @@ async function renderPreviewPage(page) {
 async function previewOriginal() {
   const response=await api(versionPath("source")),blob=await response.blob();clearPreview();
   previewUrl=URL.createObjectURL(blob); previewVersion=value("version");
+  el("previewPanel").hidden=false;
   const name=inspection.version.source_file, page=value("reviewPage") || inspection.chunks[0]?.source_page_start || 1;
   const download=el("originalDownload"); download.href=previewUrl;download.download=name;download.hidden=false;
   // Only native PDF/raster viewers are embedded. Office/HTML/SVG source bytes

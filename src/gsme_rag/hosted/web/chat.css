@@ -27,16 +27,16 @@ body.sidebar-collapsed{grid-template-columns:minmax(0,1fr)}
 #stop-reply{border:1px solid var(--line);border-radius:9px;padding:8px 12px;height:39px;flex:none;font-size:.8rem}
 #stop-reply:hover{background:var(--soft)}
 /* A quiet teal/blue palette separates navigation, conversation and actions. */
-:root{--accent:#146b68;--muted:#526d74;--line:#dbe6e8;--soft:#f0f5f6;color:#233e4a;background:#fbfcfd}
-#sidebar{background:linear-gradient(165deg,#edf5f3,#f1f4fa);border-right-color:#dbe6e8}
+:root{--accent:#0b7180;--muted:#536c78;--line:#dce6ec;--soft:#f1f6f8;color:#253e4d;background:#f8fbfc}
+#sidebar{background:linear-gradient(180deg,#eef7f8,#f3f6fa);border-right-color:var(--line)}
 .chat-header{background:#ffffffed;border-bottom-color:var(--line)}
 .chat-workspace{background:radial-gradient(ellipse at 80% 0%,#eef5fa80,transparent 55%),#fff}
 .workspace-switch{display:flex;gap:3px;flex:none;padding:4px;background:#edf2f5;border:1px solid var(--line);border-radius:12px}
 .workspace-switch button{padding:7px 13px;border-radius:8px;font-size:.78rem;font-weight:600;white-space:nowrap;min-height:34px}
 .workspace-switch button[aria-pressed="true"]{background:#fff;color:#12615f;box-shadow:0 2px 6px #23434c16}
 .workspace-switch button:hover:not(:disabled){background:#fff}
-.new-chat{background:#146b68;color:#fff;border-color:#146b68;box-shadow:0 3px 9px #146b6815}
-.new-chat:hover{background:#105956;border-color:#105956}
+.new-chat{background:var(--accent);color:#fff;border-color:var(--accent);box-shadow:0 3px 9px #0b718015}
+.new-chat:hover{background:#095c69;border-color:#095c69}
 .message.user{background:#eaf1f9;color:#25435b;border:1px solid #dce7f3}
 .suggestions button{background:linear-gradient(135deg,#f8fcfb,#f4f7fb);transition:border-color .15s,box-shadow .15s}
 .suggestions button:hover{border-color:#82aaa9;box-shadow:0 3px 12px #244b4b09}
@@ -98,4 +98,40 @@ body.sidebar-collapsed{grid-template-columns:minmax(0,1fr)}
 #messages .message.assistant>p{max-width:75ch}
 .chat-history-row:has([aria-current="true"]){border-left:3px solid var(--accent)}
 .cited-source>summary{font-weight:600;line-height:1.5}
+/* Dialog headers and footers remain reachable while only the body scrolls. */
+dialog[open]:not(#sidebar){display:flex;flex-direction:column;padding:0;overflow:hidden;max-height:calc(100dvh - 32px);box-shadow:0 24px 80px #19394b24}
+dialog:not(#sidebar)>.viewer-heading{flex:none;margin:0;padding:16px 22px;border-bottom:1px solid var(--line);background:#fff;gap:16px}
+dialog:not(#sidebar)>.viewer-heading h2{margin:0;font-size:1.15rem}
+dialog:not(#sidebar)>.viewer-heading>button{flex:none;min-height:40px;margin:0;background:var(--soft);color:var(--accent);border:1px solid var(--line);padding:8px 14px;border-radius:9px}
+.dialog-body{flex:1;min-height:0;padding:20px 22px;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+.dialog-footer{flex:none;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 22px;border-top:1px solid var(--line);background:#f8fbfc}
+.dialog-footer>span{font-size:.76rem;color:var(--muted)}
+#company-signin .dialog-footer button,#account-dialog .dialog-footer button,#meetings-dialog .dialog-footer button{margin:0;background:#fff;color:var(--accent);border:1px solid #c5dce2;min-height:40px;padding:8px 18px}
+#document-viewer{height:min(900px,calc(100dvh - 32px))}
+#document-viewer .dialog-body{display:flex;flex-direction:column;gap:10px}
+#viewer-note{flex:none;margin:0}
+#viewer-pdf{flex:1;width:100%;min-height:200px;height:100%;border-radius:8px;background:var(--soft)}
+#viewer-image{max-height:none;max-width:100%;align-self:center;flex:none}
+#viewer-text{margin:0;flex:1;overflow:visible;white-space:pre-wrap}
+#sidebar .brand{position:sticky;top:-26px;background:#eef7f8;z-index:2;padding:12px 0 10px;margin-top:-12px}
+#sidebar .brand #close-sidebar{width:36px;height:36px;border:1px solid #cfdee5;background:#fff;border-radius:10px}
+.icon-button:hover,.document-link:hover,.chat-history-row button:hover{background:#e2eff3;color:#0a6172}
+.chat-history-row:has([aria-current="true"]){background:#e0eef3}
+.workspace-switch button[aria-pressed="true"]{color:var(--accent)}
+#sidebar .file-progress{color:var(--muted)}
+#file-panel{max-height:20vh;background:#fff;border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+#file-panel>summary{font-weight:600;color:#3a5666}
+.file-status-help,#documents{font-size:.75rem;color:var(--muted);line-height:1.65}
+.file-status-help{margin:8px 0}
+.section-close,#account-dialog button.section-close,#company-signin button.section-close,#meetings-dialog button.section-close{display:block;background:#fff;color:var(--accent);border:1px solid var(--line);border-radius:8px;padding:7px 12px;margin:12px 0 4px;font-size:.78rem;min-height:36px}
+#sidebar summary{min-height:30px;padding:4px 0}
+#sidebar .sidebar-footer{display:flex;flex-direction:column;gap:2px}
+#sidebar .account-status.signed-in,.chat-header .account-pill.signed-in{background:#e0f2f4;color:#0a5968;border-color:#b8dde2}
+#company-signin .password-toggle,#account-dialog .password-toggle{background:#edf7f9;color:var(--accent);border-color:#c5dce2}
+#meeting-form button[type=submit],#confirm-meeting,#account-dialog .dialog-body>button,#password-setup-form button[type=submit]{background:var(--accent);border-color:var(--accent)}
+.booking-step,.admin-link{color:var(--accent)}
+.booking-card:not([data-state="cancelled"]):not([data-state="denied"]):not([data-state="conflict"]),.booking-review{background:#f4f9fb;border-color:#d7e6ec}
+.booking-toast:not(.warning){background:#174b5a}
+#send{background:var(--accent)}
+@media(max-width:680px){dialog[open]:not(#sidebar){width:calc(100vw - 20px);max-width:calc(100vw - 20px);max-height:calc(100dvh - 20px);border-radius:14px}dialog:not(#sidebar)>.viewer-heading{padding:12px 16px}.dialog-body{padding:16px}.dialog-footer{padding:10px 16px}#sidebar .brand{top:-23px}#file-panel{max-height:22vh}#document-viewer{height:calc(100dvh - 20px)}}
 @media(max-width:680px){#messages .message.assistant{padding:13px 14px;border-radius:12px}.chat-header{min-width:0}.header-title{min-width:0}.header-title>div{min-width:0}.header-title strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.workspace-switch button{padding:6px 7px;font-size:.69rem}.answer-actions{flex-wrap:wrap}}

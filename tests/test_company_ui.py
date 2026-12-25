@@ -15,6 +15,77 @@ from uuid import uuid4
 
 @skipUnless(os.getenv("GSME_TEST_BROWSER") == "yes", "Opt-in browser test needs Playwright and Edge")
 class CompanyBrowserTests(TestCase):
+    def test_long_panels_close_without_scrolling_back_on_desktop_and_mobile(self):
+        from playwright.sync_api import sync_playwright, expect
+        web=Path(__file__).parents[1]/"src/gsme_rag/hosted/web"
+        version=str(uuid4())
+        errors=[]
+        Path("validation/ui-improvements").mkdir(parents=True,exist_ok=True)
+        def handler(route):
+            path=urlsplit(route.request.url).path
+            if path=="/":
+                return route.fulfill(content_type="text/html",body=(web/"index.html").read_text(encoding="utf-8"))
+            if path.startswith("/assets/"):
+                return route.fulfill(content_type="text/css" if path.endswith("css") else "application/javascript",
+                                     body=(web/Path(path).name).read_text(encoding="utf-8"))
+            data={
+                "/api/config":{"private_uploads_enabled":True,"guest_uploads_enabled":True,
+                               "uploads_enabled":True,"auth_provider":"supabase"},
+                "/api/session":{"status":"ready"},
+                "/api/auth/session":{"signed_in":False},
+                "/api/chats":{"chats":[],"history_enabled":True},
+                "/api/documents":{"documents":[{"version_id":version,"document_id":version,
+                    "source_file":"Shared handbook.docx","document_class":"document","state":"indexed",
+                    "indexed":True,"owned":False}],"signed_in":False,"has_more":False},
+                "/api/preview/"+version:{"kind":"text","filename":"Shared handbook.docx",
+                    "text":"Shared reference paragraph.\n"*400},
+            }
+            if path not in data:
+                raise AssertionError("Unexpected browser request: "+path)
+            route.fulfill(content_type="application/json",body=json.dumps(data[path]))
+        with sync_playwright() as p:
+            browser=p.chromium.launch(channel="msedge",headless=True)
+            try:
+                for width,height in ((1280,800),(390,700)):
+                    page=browser.new_page(viewport={"width":width,"height":height})
+                    page.on("pageerror",lambda error:errors.append(str(error)))
+                    page.route("**/*",handler)
+                    page.goto("http://localhost/")
+                    expect(page.locator("#send")).to_be_enabled()
+                    if width<680:
+                        page.locator("#open-sidebar").click()
+                    page.get_by_role("button",name="Shared handbook.docx",exact=True).click()
+                    preview=page.locator("#document-viewer")
+                    expect(preview).to_be_visible()
+                    preview.locator(".dialog-body").evaluate("node=>node.scrollTop=node.scrollHeight")
+                    for control in (page.locator("#viewer-close"),preview.locator(".dialog-footer button")):
+                        box=control.bounding_box()
+                        self.assertGreaterEqual(box["y"],0)
+                        self.assertLessEqual(box["y"]+box["height"],height)
+                    page.screenshot(path=f"validation/ui-improvements/preview-{width}.png")
+                    page.keyboard.press("Escape")
+                    expect(preview).not_to_be_visible()
+                    expect(page.locator("#viewer-text")).to_be_empty()
+                    if width<680:
+                        page.locator("#open-sidebar").click()
+                    page.locator("#signin").click()
+                    signin=page.locator("#company-signin")
+                    expect(signin).to_be_visible()
+                    page.locator("#signup-options summary").click()
+                    signin.locator(".dialog-body").evaluate("node=>node.scrollTop=node.scrollHeight")
+                    signin.locator(".dialog-footer button").click()
+                    expect(signin).not_to_be_visible()
+                    page.locator("#signin").click()
+                    expect(signin).to_be_visible()
+                    page.mouse.click(2,2)
+                    expect(signin).not_to_be_visible()
+                    self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"),width)
+                    page.screenshot(path=f"validation/ui-improvements/chat-{width}.png")
+                    page.close()
+                self.assertFalse(errors,errors)
+            finally:
+                browser.close()
+
     def test_original_console_tabs_embed_company_operations_and_real_calendar_view(self):
         from playwright.sync_api import sync_playwright, expect
         base=Path(__file__).parents[1]/"src/gsme_rag"
@@ -31,7 +102,7 @@ class CompanyBrowserTests(TestCase):
                 folder=operator if path.startswith("/operator/") else hosted
                 return route.fulfill(content_type="text/css" if path.endswith("css") else "application/javascript",body=(folder/Path(path).name).read_text(encoding="utf-8"))
             data={"/api/access/me":{"role":"admin"},"/api/calendar/resources":{"enabled":True,"resources":[{"id":"test","name":"Team","timezone":"Asia/Karachi"}]},
-                  "/api/bookings/review":{"bookings":[]},"/api/access/members":{"members":[]},"/api/integrations/muse/schedules":{"enabled":False,"sources":[]},"/health/ready":{"checks":{"postgres":True}}}
+                  "/api/bookings/review":{"bookings":[]},"/api/bookings/manage":{"bookings":[]},"/api/access/members":{"members":[]},"/api/integrations/muse/schedules":{"enabled":False,"sources":[]},"/health/ready":{"checks":{"postgres":True}}}
             if path.endswith("/events"):
                 start=datetime.fromisoformat(route.request.post_data_json["starts_at"].replace("Z","+00:00"))+timedelta(hours=10)
                 result={"timezone":"Asia/Karachi","events":[{"title":"Synthetic calendar event","starts_at":start.isoformat(),"ends_at":(start+timedelta(hours=1)).isoformat()}]}
@@ -42,6 +113,10 @@ class CompanyBrowserTests(TestCase):
             try:
                 page=browser.new_page();page.on("pageerror",lambda e:errors.append(str(e)));page.route("**/*",handler)
                 page.goto("http://localhost/")
+                page.locator("#toggle-admin-navigation").click()
+                expect(page.locator("#admin-navigation")).to_be_hidden()
+                page.locator("#toggle-admin-navigation").click()
+                expect(page.locator("#admin-navigation")).to_be_visible()
                 page.locator("#tab-ops-calendar").click()
                 expect(page.locator("#connection")).to_be_hidden()
                 frame=page.frame_locator("#ops-calendar-frame")
@@ -51,6 +126,13 @@ class CompanyBrowserTests(TestCase):
                 page.locator("#tab-documents").click()
                 expect(page.locator("#panel-documents")).to_be_visible()
                 expect(page.locator("#connection")).to_be_visible()
+                page.locator("#connection > .section-close").click()
+                self.assertFalse(page.locator("#connection").evaluate("node=>node.open"))
+                page.locator("#connection > summary").click()
+                page.locator("#collapse-sections").click()
+                self.assertFalse(page.locator("#connection").evaluate("node=>node.open"))
+                Path("validation/ui-improvements").mkdir(parents=True,exist_ok=True)
+                page.screenshot(path="validation/ui-improvements/admin-desktop.png",full_page=True)
                 self.assertFalse(errors,errors)
             finally:browser.close()
 
@@ -113,6 +195,8 @@ class CompanyBrowserTests(TestCase):
                 data = {"subject":"supabase:"+str(uuid4()), "role":role}
             elif path == "/api/bookings/review":
                 data = {"bookings":[b for b in proposal.values() if b["state"] == "pending_approval"]}
+            elif path == "/api/bookings/manage":
+                data = {"bookings":[b for b in proposal.values() if b["state"] == "confirmed"]}
             elif path == "/api/access/members":
                 data = {"members":[]}
             elif path == "/api/integrations/muse/schedules":
@@ -228,6 +312,8 @@ class CompanyBrowserTests(TestCase):
                 page.locator("#question").fill("Book a meeting")
                 page.locator("#question").press("Enter")
                 expect(page.locator("#meeting-resource option")).to_have_count(1)
+                page.locator("#booking-contact-name").fill("Synthetic member")
+                page.locator("#booking-contact-email").fill("synthetic@example.test")
                 page.locator("#meeting-title").fill("Test meeting")
                 start = datetime.now(timezone.utc)+timedelta(days=2)
                 page.locator("#meeting-start").fill(start.strftime("%Y-%m-%dT%H:%M"))
@@ -306,10 +392,10 @@ class CompanyBrowserTests(TestCase):
                 self.assertNotIn("PRIVATE", page.locator("#company-signin-notice").inner_text())
                 page.locator("#password-email").fill("synthetic@example.test")
                 page.locator("#signin-password").fill("synthetic-password")
-                page.locator("#password-signin-form button").click()
-                expect(page.locator("#account-status")).to_contain_text("Signed in to company")
+                page.locator('#password-signin-form button[type="submit"]').click()
+                expect(page.locator("#account-status")).to_contain_text("Signed in to your account")
                 page.reload()
-                expect(page.locator("#account-status")).to_contain_text("Signed in to company")
+                expect(page.locator("#account-status")).to_contain_text("Signed in to your account")
                 # Only cited answers get the copy action; abstentions must not
                 # look like verified answers in the conversation.
                 page.evaluate("""() => {

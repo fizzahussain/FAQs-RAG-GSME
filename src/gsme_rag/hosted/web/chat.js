@@ -117,6 +117,55 @@ $("sidebar").addEventListener("click", event => {
 mobileNavigation.addEventListener("change", syncNavigation);
 syncNavigation();
 
+// Keep dismiss controls outside the scrolling content of every popup.
+for (const [id, closeId] of [["document-viewer", "viewer-close"], ["meetings-dialog", "close-meetings"],
+                            ["company-signin", "close-company-signin"], ["account-dialog", "close-account"]]) {
+  const dialog = $(id), heading = dialog.querySelector(":scope > .viewer-heading");
+  const content = document.createElement("div"), footer = document.createElement("div");
+  content.className = "dialog-body"; footer.className = "dialog-footer";
+  for (const child of Array.from(dialog.childNodes)) if (child !== heading) content.append(child);
+  const hint = document.createElement("span"), close = document.createElement("button");
+  hint.textContent = "Esc to close";
+  close.type = "button"; close.className = "secondary-button"; close.textContent = "Done";
+  close.setAttribute("aria-label", "Close " + (heading.textContent.trim().replace(/Close$/, "").trim() || "panel"));
+  close.onclick = () => $(closeId).click();
+  footer.append(hint, close); dialog.append(content, footer);
+  dialog.addEventListener("cancel", event => { event.preventDefault(); $(closeId).click(); });
+  let backdropPress = false;
+  const outside = event => {
+    const box = dialog.getBoundingClientRect();
+    return event.target === dialog && (event.clientX < box.left || event.clientX > box.right ||
+      event.clientY < box.top || event.clientY > box.bottom);
+  };
+  dialog.addEventListener("pointerdown", event => { backdropPress = outside(event); });
+  dialog.addEventListener("click", event => {
+    if (backdropPress && outside(event)) $(closeId).click();
+    backdropPress = false;
+  });
+  dialog.addEventListener("close", () => {
+    // Hidden password fields should not remain revealed after dismissing a form.
+    for (const toggle of dialog.querySelectorAll("[data-password-toggle].is-visible")) toggle.click();
+  });
+}
+
+function addSectionClose(section) {
+  if (!(section instanceof HTMLDetailsElement) || !section.open || section.querySelector(":scope > .section-close")) return;
+  const close = document.createElement("button");
+  close.type = "button"; close.className = "section-close"; close.textContent = "Close section";
+  close.onclick = () => {
+    section.open = false;
+    section.querySelector(":scope > summary").focus({preventScroll:true});
+  };
+  section.append(close);
+}
+document.addEventListener("toggle", event => addSectionClose(event.target), true);
+document.querySelectorAll("details[open]").forEach(addSectionClose);
+document.addEventListener("keydown", event => {
+  if (event.key !== "Escape" || document.querySelector("dialog:modal")) return;
+  const section = document.activeElement?.closest("details[open]");
+  if (section) { section.open = false; section.querySelector("summary").focus({preventScroll:true}); }
+});
+
 function scrollLatest(force = false) {
   if (force) followConversation = true;
   requestAnimationFrame(() => {
@@ -466,7 +515,6 @@ function closePreview() {
   previewUrl = "";
 }
 $("viewer-close").onclick = closePreview;
-$("document-viewer").addEventListener("cancel", event => { event.preventDefault(); closePreview(); });
 
 async function library() {
   clearTimeout(libraryTimer);
@@ -545,14 +593,13 @@ async function library() {
       card.append(actions);
     }
     $("document-links").append(card);
-    const row = document.createElement("div"), label = document.createElement("span"), button = document.createElement("button");
-    const state = {indexed:"Indexed", approved:"Text accepted", queued:"Waiting", parsing:"Reading file", review_needed:"Text extracted", failed:"Needs attention"}[doc.state] || doc.state;
-    label.textContent = `${doc.source_file} · ${state} · ${doc.owned ? "Your upload" : "Shared document"} `;
-    button.type = "button"; button.textContent = "Open original";
-    button.onclick = () => original(doc.version_id).catch(showError); row.append(label, button);
-    $("documents").append(row);
   }
-  if (!result.documents.length) $("documents").textContent = "No documents are visible in this server workspace. Use + to upload, or restart the chatbot if existing files were just shared.";
+  const processingCount = result.documents.filter(doc => doc.processing || doc.automatic_processing).length;
+  const attentionCount = result.documents.filter(doc => !doc.processing && !doc.automatic_processing &&
+    (doc.processing_error || doc.state === "failed" || doc.state === "review_needed")).length;
+  $("documents").textContent = result.documents.length
+    ? `${result.documents.length} files available. ${processingCount} processing. ${attentionCount} need attention. Status and available actions appear beside each filename above.`
+    : "No files yet. Your shared library and uploads will appear above.";
   if ([...$("scope").options].some(option => option.value === selected)) $("scope").value = selected;
   filterDocuments();
   const watched = result.documents.find(doc => doc.version_id === progressVersion);

@@ -10,7 +10,7 @@
 <body data-company-operations="http://127.0.0.1:8020/admin">
 <a class="skip-link" href="#workspace">Skip to workspace</a>
 <div class="admin-shell">
-<aside class="admin-sidebar">
+<aside class="admin-sidebar" id="admin-navigation">
 <a class="brand" href="/admin"><strong>Muse<span>.</span></strong><span>ADMIN WORKSPACE</span></a>
 <nav class="tabs" role="tablist" aria-label="Admin tasks" aria-orientation="vertical">
 <button id="tab-documents" role="tab" aria-selected="true" aria-controls="panel-documents" data-screen="documents">Documents <span>Upload &amp; update</span></button>
@@ -26,7 +26,7 @@
 <div class="sidebar-help"><p>One place to manage your sources.</p><a href="/docs" target="_blank" rel="noopener">API reference · FastAPI ↗</a><a href="/">Source-search screen ↗</a><small>Local operator access only</small></div>
 </aside>
 <div class="workspace" id="workspace" tabindex="-1">
-<header class="app-header"><div><span class="eyebrow">GSME MUSE / ADMIN</span><h1 id="screenTitle">Document library</h1><p class="muted" id="screenDescription">Add sources, update existing documents, and choose what to share.</p></div><span class="badge" id="modeState">Local demo</span></header>
+<header class="app-header"><div><span class="eyebrow">GSME MUSE / ADMIN</span><h1 id="screenTitle">Document library</h1><p class="muted" id="screenDescription">Add sources, update existing documents, and choose what to share.</p></div><div class="workspace-tools"><button id="toggle-admin-navigation" type="button" class="secondary" data-ui-control aria-controls="admin-navigation" aria-expanded="true">Hide menu</button><button id="collapse-sections" type="button" class="secondary" data-ui-control>Collapse sections</button><span class="badge" id="modeState">Local demo</span></div></header>
 <div id="message" role="status" aria-live="polite">Connect to your workspace to get started.</div>
 <details id="connection" class="connection" open>
 <summary>Workspace connection <span id="connectionState">Not connected</span></summary>
@@ -80,7 +80,7 @@
 <div class="pagination"><button id="previous" class="secondary">← Previous</button><span id="pageInfo"></span><button id="next" class="secondary">Next →</button></div>
 <div id="chunks"><p class="empty-state">Choose a document to see its held passages.</p></div>
 </div>
-<aside class="source-preview" id="previewPanel"><div class="section-heading"><h3>Original source</h3><button id="closePreview" class="secondary">Close preview</button></div><p id="previewHint" class="muted">View the original to compare it beside the extracted text. PDF and supported image previews stay local.</p><img id="originalImage" alt="Original source page preview" hidden><a id="originalDownload" hidden>Download original</a><button id="openSourceTab" class="secondary" hidden>Open original in a new tab ↗</button></aside>
+<aside class="source-preview" id="previewPanel" hidden><div class="section-heading"><h3>Original source</h3><button id="closePreview" class="secondary" data-ui-control>Close preview</button></div><p id="previewHint" class="muted">View the original to compare it beside the extracted text. PDF and supported image previews stay local.</p><img id="originalImage" alt="Original source page preview" hidden><a id="originalDownload" hidden>Download original</a><button id="openSourceTab" class="secondary" hidden>Open original in a new tab ↗</button></aside>
 </div>
 <div class="card"><h3>Index accepted evidence</h3><p class="muted">Index only accepted passages. This does not approve held content or share the document publicly.</p><p id="indexSummary" role="status"></p><label id="indexingPermission" class="permission"><input id="external" type="checkbox"> Authorize sending this version's accepted text to Cohere</label><button id="ingestExisting" class="secondary">Process clean text</button><button id="makeSearchable">Index reviewed passages</button>
 <details id="indexDetails"><summary>Advanced index maintenance</summary><button id="publish" class="secondary">Publish / retry failed jobs</button><button id="index" class="secondary">Process one batch</button><button id="reconcile" class="secondary">Clean stale vectors</button><button id="repair" class="secondary">Find missing vectors</button><pre id="indexInfo"></pre><pre id="embeddingInfo"></pre></details>

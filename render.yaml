@@ -71,7 +71,8 @@ services:
       - key: GSME_MUSE_SYNC_MODE
         value: "external"
       - key: GSME_MUSE_MAX_AGE_SECONDS
-        value: "7200"
+        # Twelve-hour collection interval plus one hour for a delayed run.
+        value: "46800"
       - key: GSME_MUSE_INTERNAL_HOST
         fromService:
           type: web
@@ -89,7 +90,7 @@ services:
     region: oregon
     plan: 1c-2g
     dockerfilePath: ./Dockerfile.schedule
-    schedule: "0 * * * *"
+    schedule: "0 */12 * * *"
     envVars:
       - key: GSME_MUSE_BACKEND_HOSTPORT
         fromService:

@@ -1,5 +1,24 @@
 "use strict";
 const $ = id => document.getElementById(id);
+function addSectionClose(section){
+ if(!(section instanceof HTMLDetailsElement)||!section.open||section.querySelector(":scope > .section-close"))return;
+ const close=document.createElement("button");close.type="button";close.className="section-close";close.textContent="Close section";
+ close.onclick=()=>{section.open=false;section.querySelector("summary").focus({preventScroll:true});};section.append(close);
+}
+document.addEventListener("toggle",event=>addSectionClose(event.target),true);
+document.querySelectorAll("details[open]").forEach(addSectionClose);
+document.addEventListener("keydown",event=>{
+ const section=document.activeElement?.closest("details[open]");
+ if(event.key==="Escape"&&section){section.open=false;section.querySelector("summary").focus({preventScroll:true});}
+});
+const sectionNavigation=document.querySelector(".tabs");
+const collapseSections=document.createElement("button");collapseSections.type="button";collapseSections.className="section-close";collapseSections.textContent="Collapse sections";
+collapseSections.onclick=()=>document.querySelectorAll("details[open]").forEach(section=>section.open=false);
+sectionNavigation.append(collapseSections);
+sectionNavigation.addEventListener("click",event=>{
+ const link=event.target.closest("a");if(!link)return;
+ sectionNavigation.querySelectorAll("a").forEach(item=>item.setAttribute("aria-current",String(item===link)));
+});
 function card(title, detail) { const d=document.createElement("div"), t=document.createElement("strong"), p=document.createElement("p"); d.className="card";t.textContent=title;p.textContent=detail;d.append(t,p);return d; }
 async function api(path, options={}) {
  const headers=new Headers(options.headers || {}); if (options.method && options.method!=="GET") headers.set("X-GSME-Session","1");

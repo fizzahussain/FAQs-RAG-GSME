@@ -3,3 +3,23 @@
 .calendar-toolbar{display:flex;gap:12px;flex-wrap:wrap;align-items:end;margin:20px 0}.calendar-week{display:grid;grid-template-columns:repeat(7,minmax(125px,1fr));overflow-x:auto;gap:8px}.calendar-day{padding:10px;min-height:180px}.calendar-event{padding:8px;background:#e1f1e8;margin:8px 0;overflow-wrap:anywhere;font-size:12px}.embedded-admin header,.embedded-admin main>h1,.embedded-admin main>.eyebrow,.embedded-admin main>.intro,.embedded-admin .tabs{display:none}.embedded-admin main{margin:0 auto;padding:10px}.embedded-admin section{padding:20px}.embedded-admin{background:#f4f7f6}
 .records-results{overflow-x:auto}.records-results table{border-collapse:collapse;width:100%;font-size:14px}.records-results th,.records-results td{padding:10px;text-align:left;vertical-align:top;border-bottom:1px solid #e0e8e5;max-width:320px;overflow-wrap:anywhere}.records-results th{background:#f4f7f6;white-space:nowrap}.cards pre{white-space:pre-wrap;overflow-wrap:anywhere}
 .booking-contact{color:#47636a;overflow-wrap:anywhere}.booking-reschedule{display:flex;flex-wrap:wrap;align-items:end;gap:10px;max-width:none}.booking-reschedule input{width:min(230px,100%)}.danger-button{background:#9a2e29;border-color:#9a2e29}.danger-button:hover{background:#7e211d}.card:has(.booking-reschedule){border-left:4px solid #9cc7ba}#admin-notice.error{background:#fff0ed;color:#922b24;border:1px solid #f0b4aa}
+
+:root{--accent:#0b7180;--line:#dbe5ec;--muted:#556d7a;color-scheme:light}
+body,.embedded-admin{background:#f4f8fb;color:#253e4d}
+a,summary,.eyebrow{color:var(--accent)}
+button,.button{background:var(--accent);border-color:var(--accent);min-height:42px;transition:background .15s}
+button:hover,.button:hover{background:#095c69}
+.tabs{position:sticky;top:0;z-index:3;background:#f4f8fb;padding:12px 0;margin:18px 0;border-bottom:1px solid var(--line);gap:8px}
+.tabs a{border-color:var(--line);border-radius:9px;font-size:14px;padding:8px 14px;min-height:40px}
+.tabs a:hover,.tabs a[aria-current=true]{background:#e1f0f5;border-color:#a8cfda;color:#0a5f72}
+.tabs .section-close{margin:0 0 0 auto;background:#fff;color:var(--accent);border-color:var(--line);font-size:13px}
+section,#admin-gate,.card{border-color:var(--line);box-shadow:0 2px 10px #19394b04}
+.badge{background:#e4f3f7;color:#1d6073}.card{background:#fcfeff}.hint,.intro{color:var(--muted)}
+input,select{border-color:#c7dce5}.calendar-event{background:#e4f2f7;border-color:#c4dfe9}
+.card:has(.booking-reschedule){border-left-color:#86bac9}
+#admin-notice:not(.error){background:#e8f4f8;color:#2c596b}
+.section-close{display:block;background:#fff;color:var(--accent);border:1px solid var(--line);font-size:13px;margin:14px 0 4px}
+.danger-button{background:#9a2e29;border-color:#9a2e29}.danger-button:hover{background:#7e211d}
+details{scroll-margin-top:85px}
+:focus-visible{outline-color:#288ca0}
+@media(max-width:640px){.tabs{flex-wrap:nowrap;overflow-x:auto;overscroll-behavior:contain}.tabs a{white-space:nowrap;flex:none}.tabs .section-close{flex:none;margin:0}.section-heading{gap:12px;flex-wrap:wrap}}
