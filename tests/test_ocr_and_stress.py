@@ -118,7 +118,7 @@ class OCRStressTests(unittest.TestCase):
         self.assertEqual(sum(c.chunk_type == "question_answer" for c in result.chunks), 1)
         self.assertTrue(any(c.chunk_type == "section" and "values vary" in c.text for c in result.chunks))
 
-    def test_native_pdf_table_is_row_chunked_and_reviewable(self):
+    def test_native_pdf_table_is_row_chunked_and_exact_digital_cells_skip_manual_review(self):
         path = self.root / "paper_table.pdf"
         doc = pymupdf.open()
         page = doc.new_page(width=612, height=400)
@@ -139,7 +139,7 @@ class OCRStressTests(unittest.TestCase):
         self.assertIn("| Metric | Value |", parsed.markdown)
         result = chunk_markdown(parsed.markdown, path.name, metadata=parsed.metadata)
         self.assertEqual([c.chunk_type for c in result.chunks], ["table_row", "table_row"])
-        self.assertTrue(all(c.review_required for c in result.chunks))
+        self.assertTrue(all(not c.review_required for c in result.chunks))
 
     def test_many_page_text_pdf_keeps_page_provenance(self):
         path = self.root / "large.pdf"

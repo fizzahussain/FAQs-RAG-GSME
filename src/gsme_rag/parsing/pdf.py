@@ -342,9 +342,43 @@ def _layout_markdown(lines: list[_Line], allow_visual_headings: bool = True) -> 
     return finish_markdown(parts)
 
 
+def _table_cells_are_source_grounded(cells: list[list[str]], page_lines: list[_Line]) -> bool:
+    """Keep clean digital tables out of manual review when source text is exact.
+
+    This is a conservative extraction check, not a claim that table meaning has
+    been verified by a person. Image-only/OCR tables, ragged grids, missing
+    headers, and cells not found in selectable PDF text remain review-required.
+    """
+    if not page_lines or len(cells) < 2:
+        return False
+    widths = {len(row) for row in cells}
+    if len(widths) != 1 or not widths:
+        return False
+    width = next(iter(widths))
+    if width < 2 or any(not str(cell or "").strip() for cell in cells[0]):
+        return False
+    flat_cells = [str(cell or "").strip() for row in cells for cell in row]
+    if sum(bool(value) for value in flat_cells) / len(flat_cells) < 0.85:
+        return False
+    source = " ".join(
+        " ".join(re.findall(r"\w+", line.text.casefold(), re.UNICODE))
+        for line in sorted(page_lines, key=lambda item: (item.y0, item.x0))
+    )
+    cursor = 0
+    for value in flat_cells:
+        if value:
+            normalized = " ".join(re.findall(r"\w+", value.casefold(), re.UNICODE))
+            position = source.find(normalized, cursor) if normalized else -1
+            if position < 0:
+                return False
+            cursor = position + len(normalized)
+    return True
+
+
 def _native_markdown(document: fitz.Document, lines: list[_Line],
                      fidelity_pages: set[int] | None = None,
-                     fidelity_regions=None) -> tuple[str, list[ParseWarning]]:
+                     fidelity_regions=None,
+                     tables_by_page: dict[int, list] | None = None) -> tuple[str, list[ParseWarning]]:
     """Keep detected tables intact when the optional Docling backend is unavailable."""
     parts: list[str] = []
     warnings: list[ParseWarning] = []
@@ -367,7 +401,9 @@ def _native_markdown(document: fitz.Document, lines: list[_Line],
                 first.text = " ".join(line.text for line in sorted(title, key=lambda line: (line.y0,line.x0)))
                 first.heading_level = 1
                 page_lines = [line for line in page_lines if line is first or line not in title]
-        tables = list(page.find_tables().tables)
+        # Reuse table detection performed while selecting the PDF backend.
+        tables = (tables_by_page[page_no] if tables_by_page is not None and page_no in tables_by_page
+                  else list(page.find_tables().tables))
         accepted_tables = []
         entries: list[tuple[float, str | _Line]] = []
         page_review_required = fidelity_regions is None and page_no in (fidelity_pages or set())
@@ -395,16 +431,18 @@ def _native_markdown(document: fitz.Document, lines: list[_Line],
                 cells.pop()
             rendered_table = render_markdown_table(cells)
             formula = table_requires_review(rendered_table)
-            rendered_table = (
-                f"<!-- review-required: {'formula-table' if formula else 'inferred-table'} -->\n\n"
-                + rendered_table + "\n\n<!-- review-end -->"
-            )
-            warnings.append(ParseWarning(
-                code="formula_table_needs_review" if formula else "table_needs_review",
-                message=("Formula symbols or values in this table need source review" if formula
-                         else "Inferred PDF table cells and reading order need source review"),
-                location=f"page {page_no}",
-            ))
+            source_grounded = _table_cells_are_source_grounded(cells, page_lines)
+            if formula or not source_grounded:
+                rendered_table = (
+                    f"<!-- review-required: {'formula-table' if formula else 'inferred-table'} -->\n\n"
+                    + rendered_table + "\n\n<!-- review-end -->"
+                )
+                warnings.append(ParseWarning(
+                    code="formula_table_needs_review" if formula else "table_needs_review",
+                    message=("Formula symbols or values in this table need source review" if formula
+                             else "Table cell text or order could not be verified against selectable source text"),
+                    location=f"page {page_no}",
+                ))
             accepted_tables.append(table)
             entries.append((table.bbox[1], rendered_table))
         for line in page_lines:
@@ -1036,10 +1074,19 @@ def _parse_pdf_to_markdown(
         page_width = float(document[0].rect.width)
 
         special_faq = bool(lines) and _detect_table_layout(lines, page_width)
-        complex_layout = any(
-            page.get_images() or page.find_tables().tables or len(page.get_drawings()) >= 10
-            for page in document
-        )
+        # Table detection is one of the more expensive native PDF operations.
+        # Cache it during backend selection so the large-PDF native path does
+        # not repeat the same detector for every page a second time.
+        tables_by_page: dict[int, list] = {}
+        complex_layout = False
+        for page_no, page in enumerate(document, start=1):
+            if page.get_images():
+                complex_layout = True
+                continue
+            tables = list(page.find_tables().tables)
+            tables_by_page[page_no] = tables
+            if tables or len(page.get_drawings()) >= 10:
+                complex_layout = True
         if (lines and not special_faq and not complex_layout and backend != "docling"
                 and not any(page.rect.width >= page.rect.height * 1.3 for page in document)):
             from gsme_rag.parsing.fidelity import inspect_pdf_fidelity
@@ -1097,7 +1144,9 @@ def _parse_pdf_to_markdown(
             from gsme_rag.parsing.fidelity import inspect_pdf_fidelity
             fidelity_evidence, fidelity_warnings, fidelity_pages = inspect_pdf_fidelity(
                 document, max_ocr_regions=0)
-            markdown, native_warnings = _native_markdown(document, lines, fidelity_pages, fidelity_evidence)
+            markdown, native_warnings = _native_markdown(
+                document, lines, fidelity_pages, fidelity_evidence, tables_by_page
+            )
             for warning in fidelity_warnings:
                 if warning.code == "text_fidelity_needs_review":
                     warning.code = "text_fidelity_region_needs_review"

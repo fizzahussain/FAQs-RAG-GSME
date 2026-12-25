@@ -1,10 +1,11 @@
 """Local evidence console authorization and real-service workflow."""
 
+import base64
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -23,6 +24,35 @@ ENABLED = isolated_services(DB, QDRANT)
 
 
 class AdminBoundaryTests(TestCase):
+    def test_remote_clean_ingestion_is_enrolled_for_background_indexing(self):
+        tenant, version, document = "company", str(uuid4()), str(uuid4())
+        store = Mock()
+        store.inspect_version.return_value = {"version": {
+            "document_id": document, "is_current": True,
+        }}
+        store.accept_clean_text.return_value = {"accepted": 12, "held": 0, "excluded": 0}
+        store.index_status.return_value = [{"model_version": "model-test", "collection_name": self.settings.collection,
+                                            "state": "queued", "chunks": 12}]
+        store.enroll_hosted_indexing.return_value = True
+        store.connect.return_value = MagicMock()
+        store.connect.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = {"ready": 1}
+        body = {"tenant": tenant, "version_id": version, "document_id": document,
+                "provider": "cohere", "confirm_external": True}
+        headers = {"Authorization": "Basic " + base64.b64encode(
+            ("operator:" + TOKEN).encode()).decode()}
+        with patch.dict(os.environ, {"GSME_REVIEW_AUTH_TOKEN": TOKEN}), \
+             patch("gsme_rag.storage.admin.embedding_model_version", return_value="model-test"), \
+             patch("gsme_rag.storage.admin.process_index") as process:
+            app = create_admin_app(self.settings, store, remote_origin="https://admin.example")
+            with TestClient(app, base_url="https://admin.example", client=("127.0.0.1", 1234)) as client:
+                response = client.post("/api/ingest-ready", headers=headers, json=body)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["state"], "index_pending")
+        self.assertTrue(response.json()["automatic_processing"])
+        self.assertEqual(response.json()["remaining"], 12)
+        store.enroll_hosted_indexing.assert_called_once_with(tenant, version, "model-test", self.settings.collection)
+        process.assert_not_called()
+
     def test_manual_ingestion_is_queued_instead_of_blocking_upload_request(self):
         job_id = str(uuid4())
         store = Mock()

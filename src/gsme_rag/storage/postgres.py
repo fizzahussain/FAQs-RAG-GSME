@@ -440,6 +440,41 @@ class EvidenceStore:
                 (tenant_id, version_id),
             ).fetchall()
 
+    def enroll_hosted_indexing(self, tenant_id: str, version_id: str, model_version: str,
+                               collection_name: str, *, reset_exhausted: bool = False) -> bool:
+        """Durably hand accepted current-version work to the hosted worker.
+
+        Only the authenticated operator console calls this for shared-library
+        documents. Temporary provider cooldowns are preserved. An explicit
+        operator re-run may reset retryable jobs that reached the attempt cap.
+        """
+        with self.connect() as db:
+            if reset_exhausted:
+                db.execute("""UPDATE index_jobs j SET state='queued',attempt_count=0,
+                    retryable=true,next_attempt_at=now(),last_error=NULL,updated_at=now()
+                    FROM evidence_chunks c,document_versions v,documents d
+                    WHERE j.chunk_id=c.id AND c.version_id=v.id AND v.document_id=d.id
+                    AND d.tenant_id=%s AND v.id=%s AND d.current_version_id=v.id
+                    AND j.model_version=%s AND j.collection_name=%s AND j.state='failed'
+                    AND j.retryable AND j.attempt_count>=5""",
+                    (tenant_id, version_id, model_version, collection_name))
+            pending = db.execute("""SELECT 1 FROM index_jobs j
+                JOIN evidence_chunks c ON c.id=j.chunk_id
+                JOIN document_versions v ON v.id=c.version_id
+                JOIN documents d ON d.id=v.document_id
+                WHERE d.tenant_id=%s AND v.id=%s AND d.current_version_id=v.id
+                  AND j.model_version=%s AND j.collection_name=%s
+                  AND j.state IN ('queued','failed','indexing')
+                  AND j.retryable AND j.attempt_count<5 LIMIT 1""",
+                (tenant_id, version_id, model_version, collection_name)).fetchone()
+            if not pending:
+                return False
+            enrolled = db.execute("""UPDATE ingestion_jobs SET hosted_auto_process=true,
+                hosted_next_attempt_at=now(),hosted_error_code=NULL
+                WHERE tenant_id=%s AND version_id=%s RETURNING id""",
+                (tenant_id, version_id)).fetchone()
+            return bool(enrolled)
+
     def approved_point(
         self, tenant_id: str, version_id: str, source_chunk_id: str,
         model_version: str, collection_name: str,

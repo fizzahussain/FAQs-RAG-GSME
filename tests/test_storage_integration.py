@@ -398,6 +398,27 @@ class StorageIntegrationTests(TestCase):
         self.assertEqual(process_index(self.store, self.vectors, self.provider, self.settings,
                                        self.tenant, first["version_id"])["indexed"], 0)
 
+    def test_hosted_index_enrollment_preserves_provider_cooldown(self):
+        first = self._approved_faq()
+        with self.store.connect() as db:
+            job = db.execute("""SELECT j.id FROM index_jobs j JOIN evidence_chunks c ON c.id=j.chunk_id
+                WHERE c.version_id=%s""", (first["version_id"],)).fetchone()
+            db.execute("""UPDATE index_jobs SET state='failed',retryable=true,attempt_count=2,
+                next_attempt_at=now()+interval '75 seconds' WHERE id=%s""", (job["id"],))
+            db.execute("UPDATE ingestion_jobs SET hosted_auto_process=false WHERE version_id=%s",
+                       (first["version_id"],))
+        enrolled = self.store.enroll_hosted_indexing(
+            self.tenant, first["version_id"], self.provider.model_version, self.vectors.collection)
+        self.assertTrue(enrolled)
+        with self.store.connect() as db:
+            row = db.execute("""SELECT i.hosted_auto_process,
+                j.next_attempt_at-now() >= interval '70 seconds' AS cooldown
+                FROM ingestion_jobs i JOIN index_jobs j ON j.chunk_id IN
+                  (SELECT c.id FROM evidence_chunks c WHERE c.version_id=i.version_id)
+                WHERE i.version_id=%s""", (first["version_id"],)).fetchone()
+        self.assertTrue(row["hosted_auto_process"])
+        self.assertTrue(row["cooldown"])
+
     def test_source_order_pagination_and_immutable_reviewed_evidence(self):
         from docx import Document
         import psycopg

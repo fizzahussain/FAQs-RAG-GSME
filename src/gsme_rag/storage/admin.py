@@ -180,6 +180,15 @@ def _safe(action):
         raise HTTPException(400, str(exc) if isinstance(exc, ValueError) else "Source unavailable") from None
 
 
+def _index_counts(store, tenant: str, version: str, model: str, collection: str) -> dict:
+    states = store.index_status(tenant, version)
+    counts = {row["state"]: int(row["chunks"]) for row in states
+              if row["model_version"] == model and row["collection_name"] == collection}
+    remaining = sum(counts.get(state, 0) for state in ("queued", "indexing", "failed"))
+    return {"indexed": counts.get("indexed", 0), "failed": counts.get("failed", 0),
+            "remaining": remaining}
+
+
 def create_admin_app(settings: Settings | None = None, store: EvidenceStore | None = None,
                      *, remote_origin: str | None = None) -> FastAPI:
     settings = settings or from_env()
@@ -593,6 +602,27 @@ def create_admin_app(settings: Settings | None = None, store: EvidenceStore | No
         if not acceptance["accepted"]:
             return {**acceptance, "state": "held_for_review", "indexed": 0, "failed": 0,
                     "message": "Stored successfully, but no clean text is eligible for search. See extraction warnings."}
+        if remote_origin and body.provider == "cohere":
+            model = embedding_model_version("cohere", settings.dimension)
+            collection = settings.collection
+            with store.connect() as db:
+                published = db.execute("""SELECT 1 FROM index_jobs j JOIN evidence_chunks c ON c.id=j.chunk_id
+                    WHERE c.version_id=%s AND j.model_version=%s AND j.collection_name=%s LIMIT 1""",
+                    (body.version_id, model, collection)).fetchone()
+            if not published or not version["version"].get("is_current"):
+                _safe(lambda: store.publish(body.tenant, body.document_id, body.version_id, model, collection))
+            automatic = _safe(lambda: store.enroll_hosted_indexing(
+                body.tenant, body.version_id, model, collection))
+            counts = _index_counts(store, body.tenant, body.version_id, model, collection)
+            state = ("searchable" if not counts["remaining"] else
+                     "index_pending" if automatic else "index_failed")
+            emit("index.automatic.enrolled", version_id=body.version_id,
+                 indexed=counts["indexed"], failed=counts["failed"],
+                 chunks=counts["remaining"], failure_reason=None if automatic else "no_retryable_jobs")
+            return {**acceptance, **counts, "state": state,
+                    "automatic_processing": automatic,
+                    "message": ("Indexing continues automatically in the background." if automatic else
+                                "No retryable indexing jobs remain. Check index details and provider status.")}
         provider = _safe(lambda: _provider(body.provider, settings))
         vectors = _vectors(body.provider, settings)
         try:
@@ -648,6 +678,26 @@ def create_admin_app(settings: Settings | None = None, store: EvidenceStore | No
         version = store.inspect_version(body.tenant, body.version_id, 1)
         if not version:
             raise HTTPException(404, "Version not found for tenant")
+        if remote_origin and body.provider == "cohere":
+            model = embedding_model_version("cohere", settings.dimension)
+            collection = settings.collection
+            document_id = str(version["version"]["document_id"])
+            with store.connect() as db:
+                published = db.execute("""SELECT 1 FROM index_jobs j JOIN evidence_chunks c ON c.id=j.chunk_id
+                    WHERE c.version_id=%s AND j.model_version=%s AND j.collection_name=%s LIMIT 1""",
+                    (body.version_id, model, collection)).fetchone()
+            if not published or not version["version"].get("is_current"):
+                _safe(lambda: store.publish(body.tenant, document_id, body.version_id, model, collection))
+            automatic = _safe(lambda: store.enroll_hosted_indexing(
+                body.tenant, body.version_id, model, collection, reset_exhausted=True))
+            counts = _index_counts(store, body.tenant, body.version_id, model, collection)
+            state = ("searchable" if not counts["remaining"] else
+                     "index_pending" if automatic else "index_failed")
+            emit("index.automatic.enrolled", version_id=body.version_id,
+                 indexed=counts["indexed"], failed=counts["failed"], chunks=counts["remaining"],
+                 failure_reason=None if automatic else "no_retryable_jobs")
+            return {"index": {**counts, "automatic": automatic, "state": state},
+                    "reconciled": 0, "model_version": model, "collection": collection}
         provider = _safe(lambda: _provider(body.provider, settings))
         with _managed_vectors(body.provider, settings) as vectors:
             result = _safe(lambda: process_index(store, vectors, provider, settings, body.tenant, body.version_id))

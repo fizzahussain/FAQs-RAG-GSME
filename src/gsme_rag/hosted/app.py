@@ -910,9 +910,8 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
         with store.connect() as db:
             rows = db.execute("""SELECT j.id,j.version_id FROM ingestion_jobs j
                 JOIN document_versions v ON v.id=j.version_id
-                JOIN document_access a ON a.document_id=v.document_id
                 WHERE j.tenant_id=%s AND j.hosted_auto_process AND j.hosted_next_attempt_at<=now()
-                  AND v.state<>'superseded' AND a.owner_subject IS NOT NULL
+                  AND v.state<>'superseded'
                 ORDER BY j.hosted_next_attempt_at LIMIT 4""", (hosted.tenant,)).fetchall()
         futures = []
         for row in rows:

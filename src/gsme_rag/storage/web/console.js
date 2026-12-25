@@ -607,6 +607,7 @@ el("repair").onclick = () => run(async () => { show("indexInfo", await json("rep
 function ingestionMessage(result) {
   const summary=`${result.accepted} accepted for search; ${result.held} extraction issues held aside; ${result.excluded} rejected/excluded.`;
   if(result.state==="held_for_review") return `Document stored. ${summary} Open extraction issues; no text was embedded.`;
+  if(result.automatic_processing) return `${summary} Indexing is now queued and will continue automatically in the background. You can leave this page.`;
   if(result.state==="index_failed" || result.state==="index_pending") return `${summary} ${result.failed} indexing failures; ${result.remaining} jobs still waiting. See index details.`;
   return `Document ready to search. ${summary}`;
 }
@@ -627,6 +628,10 @@ el("makeSearchable").onclick=()=>run(async()=>{
   for (let batch=0;batch<20;batch++) {
     el("message").textContent=`Indexing approved chunks: batch ${batch+1} (up to 20)...`;
     const result=await json("index",{...ids,confirm_external:confirm}); show("indexInfo",result);
+    if(result.index.automatic){
+      await loadInspection();
+      return `${result.index.indexed} passages are indexed; ${result.index.remaining} are queued. The server will continue automatically, including after a temporary provider cooldown.`;
+    }
     processed+=result.index.indexed; failed+=result.index.failed;
     if (!result.index.indexed || result.index.failed) break;
   }

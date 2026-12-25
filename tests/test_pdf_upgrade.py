@@ -14,12 +14,37 @@ from gsme_rag.parsing import parse_to_markdown
 from gsme_rag.parsing.docling_pdf import _normalize_document
 from gsme_rag.parsing.pdf import (
     _Line, _detect_table_layout, _recover_sparse_docling_pages,
+    _table_cells_are_source_grounded,
     _remove_repeated_pdf_furniture,
 )
 from gsme_rag.parsing.schedules import resolve_schedule_kind
 
 
 class PdfUpgradeTests(unittest.TestCase):
+    def test_clean_digital_table_can_skip_manual_review_but_unverifiable_cells_cannot(self):
+        lines = [
+            _Line(1, "Metric Value", 30, 50, 240, 65, 11, 0),
+            _Line(1, "Temperature 25 C", 30, 80, 240, 95, 11, 0),
+            _Line(1, "Pressure 100 kPa", 30, 110, 240, 125, 11, 0),
+        ]
+        self.assertTrue(_table_cells_are_source_grounded(
+            [["Metric", "Value"], ["Temperature", "25 C"], ["Pressure", "100 kPa"]], lines))
+        self.assertFalse(_table_cells_are_source_grounded(
+            [["Metric", "Value"], ["Temperature", "25 C"], ["Pressure", "999 kPa"]], lines))
+        self.assertFalse(_table_cells_are_source_grounded(
+            [["Metric", "Value"], ["Pressure", "100 kPa"], ["Temperature", "25 C"]], lines))
+        self.assertFalse(_table_cells_are_source_grounded(
+            [["Metric", "Value"], ["Temperature", "25 C"], ["Pressure"]], lines))
+
+    def test_native_parser_reuses_precomputed_table_detection(self):
+        from gsme_rag.parsing.pdf import _extract_lines, _native_markdown
+        with pymupdf.open() as pdf:
+            page = pdf.new_page(width=600, height=420)
+            page.insert_text((35, 100), "A selectable source paragraph.")
+            with patch.object(pymupdf.Page, "find_tables", side_effect=AssertionError("table scan repeated")):
+                markdown, _ = _native_markdown(pdf, _extract_lines(pdf), tables_by_page={1: []})
+        self.assertIn("selectable source paragraph", markdown)
+
     def test_inferred_pdf_faq_table_does_not_blanket_hold_answered_rows(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "faq-table.pdf"

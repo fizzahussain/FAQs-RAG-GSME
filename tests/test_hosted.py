@@ -529,6 +529,22 @@ class HostedIsolationTests(TestCase):
                 row=db.execute("SELECT attempt_count FROM index_jobs WHERE chunk_id IN (SELECT id FROM evidence_chunks WHERE version_id=%s)",(version,)).fetchone()
                 self.assertEqual(row["attempt_count"],2)
 
+    def test_operator_enrolled_shared_document_resumes_without_private_owner(self):
+        with patch.object(self.provider,"encode_tokens",side_effect=ProviderOperationError(
+                "Cohere token count HTTP 429",retry_after_seconds=60,error_code="rate_limit")):
+            client,version=self.automatic_upload()
+        with self.store.connect() as db:
+            document=db.execute("SELECT document_id FROM document_versions WHERE id=%s",(version,)).fetchone()
+            db.execute("""UPDATE document_access SET owner_subject=NULL,visibility='company_faq',
+                public_version_id=%s WHERE document_id=%s""",(version,document["document_id"]))
+        self.make_upload_due(version)
+        futures=client.app.state.run_due_uploads()
+        self.assertEqual(len(futures),1)
+        for future in futures:future.result(timeout=30)
+        final=client.get(f"/api/documents/{version}/status").json()
+        self.assertEqual(final["state"],"indexed")
+        self.assertFalse(final["automatic_processing"])
+
     def test_upload_continues_past_twenty_batch_slice_without_manual_resume(self):
         with patch("gsme_rag.hosted.app.process_index",return_value={"indexed":1,"failed":0}) as index:
             client,version=self.automatic_upload()
