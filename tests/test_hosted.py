@@ -541,9 +541,16 @@ class HostedIsolationTests(TestCase):
         futures=client.app.state.run_due_uploads()
         self.assertEqual(len(futures),1)
         for future in futures:future.result(timeout=30)
-        final=client.get(f"/api/documents/{version}/status").json()
-        self.assertEqual(final["state"],"indexed")
-        self.assertFalse(final["automatic_processing"])
+        # The former owner loses the private status route after publication.
+        # Check worker completion through the tenant-scoped operator store.
+        response=client.get(f"/api/documents/{version}/status")
+        self.assertEqual(response.status_code,404,response.text)
+        final=self.store.inspect_version(self.tenant,version,1)
+        self.assertEqual(final["version"]["state"],"indexed")
+        with self.store.connect() as db:
+            job=db.execute("SELECT hosted_auto_process FROM ingestion_jobs WHERE tenant_id=%s AND version_id=%s",
+                           (self.tenant,version)).fetchone()
+        self.assertFalse(job["hosted_auto_process"])
 
     def test_upload_continues_past_twenty_batch_slice_without_manual_resume(self):
         with patch("gsme_rag.hosted.app.process_index",return_value={"indexed":1,"failed":0}) as index:
