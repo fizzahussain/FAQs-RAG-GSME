@@ -29,6 +29,7 @@ class SessionStore:
     def __init__(self):
         self.sessions, self.roles = {}, {}
         self.last_checks = {}
+        self.profiles = {}
         self.limited = False
 
     @contextmanager
@@ -54,17 +55,18 @@ class SessionStore:
             self.roles.setdefault(subject, "member")
 
         elif sql.startswith("INSERT INTO hosted_company_sessions"):
-            digest, tenant, subject = params
+            digest, tenant, subject, email, display_name = params
             self.sessions[digest] = (tenant, subject)
+            self.profiles[digest] = {"email":email,"display_name":display_name}
             self.last_checks[digest] = datetime.now(timezone.utc)
 
         elif sql.startswith("INSERT INTO company_action_audit"):
             pass
 
-        elif sql.startswith("SELECT subject FROM hosted_company_sessions"):
+        elif sql.startswith("SELECT subject,email,display_name FROM hosted_company_sessions"):
             tenant, digest = params
             entry = self.sessions.get(digest)
-            row = {"subject": entry[1]} if entry and entry[0] == tenant else None
+            row = {"subject": entry[1],**self.profiles.get(digest,{})} if entry and entry[0] == tenant else None
 
         elif sql.startswith("SELECT last_auth_check_at FROM hosted_company_sessions"):
             tenant, digest = params
@@ -89,6 +91,32 @@ class SessionStore:
 
 
 class MagicLinkSessionTests(TestCase):
+    def test_verified_account_labels_survive_session_requests_without_granting_admin(self):
+        self.auth.sign_in_password.return_value = Principal(
+            self.subject, "verified@example.test", "Synthetic User")
+        response = self.client.post("/api/auth/password/signin", headers=HEADERS,
+            json={"email":"entered@example.test","password":"synthetic-password-123"})
+        self.assertEqual(response.status_code,200)
+        for path in ("/api/auth/session","/api/access/me"):
+            profile=self.client.get(path).json()
+            self.assertEqual(profile["email"],"verified@example.test")
+            self.assertEqual(profile["display_name"],"Synthetic User")
+            self.assertEqual(profile["role"],"member")
+        self.assertEqual(self.client.get("/api/calendar/setup-status").status_code,403)
+
+    def test_main_app_checks_member_role_before_redirecting_to_separate_admin_session(self):
+        self.auth.sign_in_password.return_value=Principal(self.subject)
+        self.client.post("/api/auth/password/signin",headers=HEADERS,
+            json={"email":"member@example.test","password":"synthetic-password-123"})
+        with patch.dict(os.environ,{"GSME_ADMIN_ORIGIN":"https://admin.example.test"}):
+            denied=self.client.get("/admin")
+            self.assertEqual(denied.status_code,403)
+            self.assertNotIn("location",denied.headers)
+            self.store.roles[self.subject]="admin"
+            allowed=self.client.get("/admin")
+        self.assertEqual(allowed.status_code,303)
+        self.assertEqual(allowed.headers["location"],"https://admin.example.test/?signin=1")
+
     def setUp(self):
         self.store = SessionStore()
         self.subject = "supabase:" + str(uuid4())

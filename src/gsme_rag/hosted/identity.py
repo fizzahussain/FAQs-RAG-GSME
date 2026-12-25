@@ -34,7 +34,10 @@ def google_principal(token, client_id, domains):
                 or not isinstance(claims.get("sub"), str) or not claims["sub"].strip()):
             raise InvalidIdentity("Use an authorized company Google Workspace account")
         # Google sub is stable; the email can change and is not the owner key.
-        return Principal("google:" + claims["sub"])
+        email, name = claims.get("email"), claims.get("name")
+        return Principal("google:" + claims["sub"],
+                         email[:254] if isinstance(email, str) else None,
+                         name[:120] if isinstance(name, str) else None)
     except InvalidIdentity:
         raise
     except TransportError:

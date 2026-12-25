@@ -19,12 +19,12 @@ def company_principal(store, tenant, token, auth=None):
     if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
         return None
     with store.connect() as db:
-        row = db.execute("""SELECT subject FROM hosted_company_sessions
+        row = db.execute("""SELECT subject,email,display_name FROM hosted_company_sessions
             WHERE tenant_id=%s AND token_sha256=%s AND expires_at>now()""",
             (tenant, sha256(token.encode()).hexdigest())).fetchone()
     if not row:
         return None
-    principal = Principal(row["subject"])
+    principal = Principal(row["subject"], row.get("email"), row.get("display_name"))
     if auth and getattr(auth, "enabled", False) and isinstance(getattr(auth, "admin_key", None), str) and auth.admin_key:
         with store.connect() as db:
             checked = db.execute("""SELECT last_auth_check_at FROM hosted_company_sessions
@@ -50,8 +50,9 @@ def create_company_session(store, tenant, principal):
     token = secrets.token_urlsafe(32)
     with store.connect() as db:
         db.execute("DELETE FROM hosted_company_sessions WHERE expires_at<=now()")
-        db.execute("""INSERT INTO hosted_company_sessions(token_sha256,tenant_id,subject)
-            VALUES (%s,%s,%s)""", (sha256(token.encode()).hexdigest(), tenant, principal.subject))
+        db.execute("""INSERT INTO hosted_company_sessions(token_sha256,tenant_id,subject,email,display_name)
+            VALUES (%s,%s,%s,%s,%s)""", (sha256(token.encode()).hexdigest(), tenant, principal.subject,
+                                       principal.email, principal.display_name))
     return token
 
 

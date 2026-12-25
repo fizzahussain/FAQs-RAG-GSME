@@ -19,6 +19,26 @@ TOKEN = "synthetic-original-operator-token-32-characters"
 
 
 class AdminGatewayTests(TestCase):
+    def test_switching_cookie_to_member_cannot_reuse_previous_admin_authorization(self):
+        privileged=[]
+        def handler(request):
+            if request.url.path=="/api/access/me":
+                role="admin" if "=administrator" in request.headers.get("cookie","") else "member"
+                return httpx.Response(200,json={"signed_in":True,"role":role})
+            privileged.append(request.url.path)
+            return httpx.Response(200,stream=httpx.ByteStream(b'{"documents":[]}'),
+                                  headers={"content-type":"application/json"})
+        with patch.dict(os.environ,{"GSME_ADMIN_AUTH_MODE":"supabase"}), \
+                TestClient(self.app(handler),base_url=ORIGIN) as client:
+            path="/operator/api/library"
+            self.assertEqual(client.get(path,headers={"Cookie":"__Host-gsme_company=administrator"}).status_code,200)
+            member=client.get(path,headers={"Cookie":"__Host-gsme_company=member"},follow_redirects=False)
+            self.assertEqual(member.status_code,403)
+            self.assertIn("Admin access",member.json()["detail"])
+            self.assertEqual(client.get("/operator/admin",headers={"Cookie":"__Host-gsme_company=member"},
+                                        follow_redirects=False).status_code,303)
+        self.assertEqual(privileged,[path])
+
     def app(self, handler):
         return create_admin_gateway_app("core:10000",ORIGIN,CORE,SECRET,TOKEN,
                                         transport=httpx.MockTransport(handler))

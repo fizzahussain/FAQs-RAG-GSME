@@ -46,6 +46,8 @@ async function loadAdmin(){
  const me=await (await api("access/me")).json();
  if(me.role!=="admin"){$("admin-content").hidden=true;$("admin-gate").hidden=false;throw new Error("Your account does not have administrator access.");}
  $("admin-gate").hidden=true;$("admin-content").hidden=false;
+ $("operations-account").textContent=(me.email||me.display_name||(me.subject ? "Account …"+me.subject.slice(-8) : "Signed-in account"))+" · Admin";
+ $("operations-signout").hidden=false;
  const adminOption=$("role-value").querySelector('option[value="admin"]');
  adminOption.disabled=!me.can_grant_admin;
  $("member-list").textContent=me.can_grant_admin
@@ -140,6 +142,18 @@ async function loadAdmin(){
 }
 async function refresh(){try{await loadAdmin();adminNotice("Workspace up to date.");}catch(e){adminNotice(e,true);}}
 $("reload-admin").onclick=refresh;
+$("operations-signout").onclick=async event=>{
+ const button=event.currentTarget;button.disabled=true;
+ try{await companyJson("auth/logout",{});location.replace("/?signin=1");}
+ catch(error){adminNotice(error,true);button.disabled=false;}
+};
+$("check-calendar-setup").onclick=async event=>{
+ const button=event.currentTarget;button.disabled=true;
+ try{
+  const status=await (await api("calendar/setup-status")).json();
+  $("calendar-setup-status").textContent=`Workspace ${status.workspace}: ${status.active} active calendars out of ${status.registered} registered. Google credentials ${status.credentials_configured ? "configured" : "missing"}. ${status.message}`;
+ }catch(error){adminNotice(error,true);}finally{button.disabled=false;}
+};
 $("resource-form").onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{await companyJson("calendar/resources",{name:$("resource-name").value.trim(),calendar_id:$("resource-calendar").value.trim(),timezone:$("resource-timezone").value.trim()});await loadAdmin();adminNotice("Calendar saved. Visitors can now request meetings from the chat.");}catch(e){adminNotice(e,true);}finally{b.disabled=false;}};
 $("role-form").onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{let subject=$("role-subject").value.trim();if(!subject.includes(":"))subject="supabase:"+subject;await companyJson("access/members",{subject,role:$("role-value").value},"PUT");await loadAdmin();adminNotice("Team access updated.");}catch(e){adminNotice(e,true);}finally{b.disabled=false;}};
 $("admin-password-recover-form").onsubmit=async e=>{e.preventDefault();const b=e.submitter,n=$("admin-password-recover-notice");b.disabled=true;n.classList.remove("error");n.textContent="";try{const result=await companyJson("admin/accounts/password/recover",{email:$("admin-recover-email").value.trim()});n.textContent=result.message;e.currentTarget.reset();}catch(error){n.textContent=error.message;n.classList.add("error");}finally{b.disabled=false;}};

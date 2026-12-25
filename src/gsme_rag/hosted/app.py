@@ -498,11 +498,12 @@ def create_hosted_app(settings=None, hosted=None, store=None, verifier=None, pro
         return FileResponse(web / "index.html")
 
     @app.get("/admin", include_in_schema=False)
-    def company_admin_portal():
+    def company_admin_portal(request: Request):
         # Redirect people to the original console's separate deployment once enabled.
         if admin_origin():
+            company_roles.require(identity(request), "admin")
             from fastapi.responses import RedirectResponse
-            return RedirectResponse(admin_origin(),status_code=303)
+            return RedirectResponse(admin_origin()+"/?signin=1",status_code=303)
         return FileResponse(web / "admin.html")
 
     @app.get("/company-operations", include_in_schema=False)

@@ -2,6 +2,7 @@
 const $ = id => document.getElementById(id);
 let credential = "", config = {}, busy = false, uploadBusy = false, initialized = false;
 let companySignedIn = false;
+let accountProfile = {};
 // Old implicit/invitation links are never accepted as browser credentials.
 const authReturn = new URLSearchParams(location.hash.slice(1));
 const authError = authReturn.get("auth_error") || (authReturn.has("error") || authReturn.has("access_token") ? "invalid_link" : "");
@@ -522,7 +523,7 @@ async function library() {
   if (epoch !== sessionEpoch) return;
   companySignedIn = Boolean(result.signed_in);
   renderAccount();
-  $("signout").hidden = !companySignedIn; $("admin-nav").hidden = !companySignedIn;
+  $("signout").hidden = !companySignedIn;
   $("signin").hidden = companySignedIn || !config.private_uploads_enabled;
   const selected = $("scope").value;
   $("documents").replaceChildren(); $("document-links").replaceChildren();
@@ -897,7 +898,7 @@ $("upload").onsubmit = async event => {
 $("signout").onclick = async () => {
   try { if (config.auth_provider === "supabase") await api("auth/logout", {method: "POST"}); }
   catch (error) { showError(error); return; }
-  credential = ""; companySignedIn = false; sessionEpoch++; clearPrivateState(); renderAccount();
+  credential = ""; companySignedIn = false; accountProfile = {}; sessionEpoch++; clearPrivateState(); renderAccount();
   $("notice").textContent = "Signed out. Private conversation and document lists were cleared.";
   Promise.all([library(), loadChats()]).catch(showError);
 };
@@ -907,6 +908,7 @@ $("signin").onclick = () => {
   const initialize = () => google.accounts.id.initialize({client_id: config.google_client_id, callback: async response => {
     credential = response.credential; sessionEpoch++; clearPrivateState();
     try {
+      accountProfile = await (await api("access/me")).json();
       await Promise.all([library(), loadChats()]); $("signout").hidden = false; $("signin").hidden = true;
       $("notice").textContent = "Signed in. Uploaded documents are visible only to you.";
     } catch (error) { credential = ""; sessionEpoch++; clearPrivateState(); showError(error); }
@@ -1115,6 +1117,12 @@ $("password-recover-form").onsubmit = async event => {
   try {
     config = await (await api("config")).json();
     if (config.auth_provider === "supabase") await restoreCompanySession();
+    if (adminSignInOnly && new URLSearchParams(location.search).get("signin") === "1" && companySignedIn) {
+      // Entering the separate admin sign-in must not reuse a different account.
+      await api("auth/logout", {method:"POST"});
+      companySignedIn = false; accountProfile = {}; sessionEpoch++;
+      renderAccount();
+    }
     if (config.guest_uploads_enabled) {
       await api("session", {method: "POST"});
       $("workspace-note").textContent = "No sign-in needed. Your uploads are private to this browser workspace. Access expires after seven days or when cookies are cleared; files are not automatically deleted. Follow-ups can use recent questions in the same chat.";
@@ -1169,23 +1177,39 @@ $("meeting-start").addEventListener("change", () => {
   }
 });
 
-function renderAccount(role) {
-  $("account-status").textContent = companySignedIn ? `Signed in to your account${role ? " · " + role : ""}` : "Browsing as a guest · sign in for your account";
+function renderAccount() {
+  const role = accountProfile.role;
+  const label = accountProfile.email || accountProfile.display_name ||
+    (accountProfile.subject ? `Account …${accountProfile.subject.slice(-8)}` : "your account");
+  $("account-status").textContent = companySignedIn ? `Signed in to your account · ${label}${role ? " · " + role : ""}` : "Browsing as a guest · sign in for your account";
   $("account-status").classList.toggle("signed-in", companySignedIn);
-  $("header-account-status").textContent = companySignedIn ? "Signed in" : "Guest browsing";
+  $("header-account-status").textContent = companySignedIn ? label : "Guest browsing";
+  $("header-account-status").title = companySignedIn ? `Signed in as ${label}${role ? " · " + role : ""}` : "Guest browsing";
   $("header-account-status").classList.toggle("signed-in", companySignedIn);
   $("account-settings").hidden = !companySignedIn || config.auth_provider !== "supabase";
-  $("account-summary").textContent = companySignedIn ? "You are signed in to your account." : "You are browsing as a guest.";
+  $("account-summary").textContent = companySignedIn ? `Signed in as ${label}.${accountProfile.display_name ? " Name: " + accountProfile.display_name + "." : ""}${role ? " Access: " + role + "." : ""}` : "You are browsing as a guest.";
+  $("admin-nav").hidden = !companySignedIn || role !== "admin";
 }
 async function restoreCompanySession() {
   const epoch = sessionEpoch, wasSignedIn = companySignedIn;
+  const previousSubject = accountProfile.subject;
   const r = await (await api("auth/session")).json();
   if (epoch !== sessionEpoch) return;
   companySignedIn = Boolean(r.signed_in);
-  if (wasSignedIn && !companySignedIn) { sessionEpoch++; clearPrivateState(); }
-  renderAccount(r.role);
+  accountProfile = companySignedIn ? r : {};
+  const switched = wasSignedIn && previousSubject && r.subject && previousSubject !== r.subject;
+  if (wasSignedIn && !companySignedIn || switched) {
+    sessionEpoch++; clearPrivateState();
+    if (initialized) await Promise.all([library(),loadChats()]);
+  }
+  renderAccount();
   if (r.expired) $("account-status").textContent = "Your session expired. Please sign in again.";
 }
+function recheckAccountOnReturn(){
+  if(initialized && config.auth_provider === "supabase") restoreCompanySession().catch(showError);
+}
+window.addEventListener("pageshow",event=>{if(event.persisted)recheckAccountOnReturn();});
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)recheckAccountOnReturn();});
 $("account-settings").onclick = () => { $("account-notice").textContent = ""; $("account-dialog").showModal(); };
 $("close-account").onclick = () => $("account-dialog").close();
 $("password-signin-form").onsubmit = async e => {

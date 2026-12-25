@@ -279,6 +279,9 @@ def company_router(store, tenant, identity, provider, auth, rate, origin, guest_
             return response
         signed_in = principal.company_signed_in
         return {"signed_in":signed_in,"role":roles.role(principal) if signed_in else None,
+                "subject":principal.subject if signed_in else None,
+                "email":principal.email if signed_in else None,
+                "display_name":principal.display_name if signed_in else None,
                 "session_lifetime_seconds":SESSION_SECONDS}
 
     @router.post("/auth/password/signin", tags=["Company sign-in"])
@@ -329,6 +332,7 @@ def company_router(store, tenant, identity, provider, auth, rate, origin, guest_
     def me(principal=Depends(reader)):
         admin_key = getattr(auth, "admin_key", None)
         return {"subject": principal.subject, "role": roles.role(principal), "calendar_enabled": provider.enabled,
+                "email":principal.email,"display_name":principal.display_name,
                 "can_grant_admin": roles.can_grant_admin(principal),
                 "supabase_recheck_configured": isinstance(admin_key, str) and bool(admin_key)}
 
@@ -384,10 +388,22 @@ def company_router(store, tenant, identity, provider, auth, rate, origin, guest_
     @router.get("/calendar/resources", tags=["Calendar lookup"])
     def resources(principal=Depends(booking_reader)):
         with store.connect() as db:
-            return {"enabled": provider.enabled, "notifications_enabled": BookingEmailOutbox(store,tenant).enabled,
-                    "resources": db.execute(
+            available = db.execute(
                 "SELECT id,name,timezone FROM booking_resources WHERE tenant_id=%s AND active ORDER BY name LIMIT 100",
-                (tenant,)).fetchall()}
+                (tenant,)).fetchall()
+        return {"enabled":provider.enabled,"notifications_enabled":BookingEmailOutbox(store,tenant).enabled,
+                "resources":available,"setup_status":"not_connected" if not provider.enabled else
+                "ready" if available else "calendar_not_registered"}
+
+    @router.get("/calendar/setup-status", tags=["Calendar administration"])
+    def calendar_setup_status(principal=Depends(admin)):
+        with store.connect() as db:
+            counts = db.execute("""SELECT count(*) AS registered,
+                count(*) FILTER(WHERE active) AS active FROM booking_resources WHERE tenant_id=%s""",
+                (tenant,)).fetchone()
+        return {"workspace":tenant,"credentials_configured":provider.enabled,**counts,
+                "message":"Calendar registrations belong to this app database and workspace. "
+                "Changing the database does not copy existing calendar registrations."}
 
     @router.post("/calendar/resources", tags=["Calendar administration"])
     def create_resource(body: ResourceInput, principal=Depends(admin)):

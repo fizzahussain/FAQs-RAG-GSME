@@ -20,11 +20,20 @@ class CompanyBrowserTests(TestCase):
         web=Path(__file__).parents[1]/"src/gsme_rag/hosted/web"
         version=str(uuid4())
         errors=[]
+        stale_admin=False
+        signouts=[]
         Path("validation/ui-improvements").mkdir(parents=True,exist_ok=True)
         def handler(route):
+            nonlocal stale_admin
             path=urlsplit(route.request.url).path
             if path=="/":
-                return route.fulfill(content_type="text/html",body=(web/"index.html").read_text(encoding="utf-8"))
+                html=(web/"index.html").read_text(encoding="utf-8")
+                if "admin_fixture=1" in route.request.url:
+                    html=html.replace("</head>",'<meta name="gsme-admin-signin" content="1" data-main-origin="http://localhost"></head>')
+                return route.fulfill(content_type="text/html",body=html)
+            if path=="/api/auth/logout":
+                signouts.append(path);stale_admin=False
+                return route.fulfill(content_type="application/json",body='{"message":"Signed out"}')
             if path.startswith("/assets/"):
                 return route.fulfill(content_type="text/css" if path.endswith("css") else "application/javascript",
                                      body=(web/Path(path).name).read_text(encoding="utf-8"))
@@ -32,7 +41,8 @@ class CompanyBrowserTests(TestCase):
                 "/api/config":{"private_uploads_enabled":True,"guest_uploads_enabled":True,
                                "uploads_enabled":True,"auth_provider":"supabase"},
                 "/api/session":{"status":"ready"},
-                "/api/auth/session":{"signed_in":False},
+                "/api/auth/session":{"signed_in":stale_admin,"role":"admin" if stale_admin else None,
+                                     "email":"previous-admin@example.test" if stale_admin else None},
                 "/api/chats":{"chats":[],"history_enabled":True},
                 "/api/documents":{"documents":[{"version_id":version,"document_id":version,
                     "source_file":"Shared handbook.docx","document_class":"document","state":"indexed",
@@ -82,6 +92,16 @@ class CompanyBrowserTests(TestCase):
                     self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"),width)
                     page.screenshot(path=f"validation/ui-improvements/chat-{width}.png")
                     page.close()
+                stale_admin=True
+                page=browser.new_page()
+                page.on("pageerror",lambda error:errors.append(str(error)))
+                page.route("**/*",handler)
+                page.goto("http://localhost/?signin=1&admin_fixture=1")
+                expect(page.locator("#company-signin")).to_be_visible()
+                expect(page.locator("#admin-nav")).to_be_hidden()
+                expect(page.locator("#account-status")).not_to_contain_text("previous-admin@example.test")
+                self.assertEqual(len(signouts),1)
+                page.close()
                 self.assertFalse(errors,errors)
             finally:
                 browser.close()
@@ -95,13 +115,16 @@ class CompanyBrowserTests(TestCase):
             path=urlsplit(route.request.url).path
             if path=="/":
                 html=(operator/"index.html").read_text(encoding="utf-8").replace('data-company-operations="http://127.0.0.1:8020/admin"','data-company-operations="/company"')
+                html=html.replace('<body ', '<body data-hosted-admin="true" ')
                 html=html.replace('href="/assets/','href="/operator/assets/').replace('src="/assets/','src="/operator/assets/')
                 return route.fulfill(content_type="text/html",body=html)
             if path=="/company":return route.fulfill(content_type="text/html",body=(hosted/"admin.html").read_text(encoding="utf-8"))
             if path.startswith(("/assets/","/operator/assets/")):
                 folder=operator if path.startswith("/operator/") else hosted
                 return route.fulfill(content_type="text/css" if path.endswith("css") else "application/javascript",body=(folder/Path(path).name).read_text(encoding="utf-8"))
-            data={"/api/access/me":{"role":"admin"},"/api/calendar/resources":{"enabled":True,"resources":[{"id":"test","name":"Team","timezone":"Asia/Karachi"}]},
+            data={"/api/access/me":{"role":"admin","email":"admin@example.test"},
+                  "/api/auth/session":{"signed_in":True,"role":"admin","email":"admin@example.test"},
+                  "/api/calendar/resources":{"enabled":True,"resources":[{"id":"test","name":"Team","timezone":"Asia/Karachi"}]},
                   "/api/bookings/review":{"bookings":[]},"/api/bookings/manage":{"bookings":[]},"/api/access/members":{"members":[]},"/api/integrations/muse/schedules":{"enabled":False,"sources":[]},"/health/ready":{"checks":{"postgres":True}}}
             if path.endswith("/events"):
                 start=datetime.fromisoformat(route.request.post_data_json["starts_at"].replace("Z","+00:00"))+timedelta(hours=10)
@@ -113,6 +136,7 @@ class CompanyBrowserTests(TestCase):
             try:
                 page=browser.new_page();page.on("pageerror",lambda e:errors.append(str(e)));page.route("**/*",handler)
                 page.goto("http://localhost/")
+                expect(page.locator("#admin-account-label")).to_contain_text("admin@example.test")
                 page.locator("#toggle-admin-navigation").click()
                 expect(page.locator("#admin-navigation")).to_be_hidden()
                 page.locator("#toggle-admin-navigation").click()
@@ -174,7 +198,8 @@ class CompanyBrowserTests(TestCase):
             elif path == "/api/chats":
                 data = {"chats":[], "history_enabled":True}
             elif path == "/api/auth/session":
-                data = {"signed_in":signed_in,"role":role if signed_in else None}
+                data = {"signed_in":signed_in,"role":role if signed_in else None,
+                        "email":"synthetic@example.test" if signed_in else None}
             elif path == "/api/auth/password/signin":
                 signed_in = True
                 data = {"signed_in":True,"role":role}
@@ -307,6 +332,10 @@ class CompanyBrowserTests(TestCase):
                 page.goto("http://localhost/?returned=1#auth_success=verified")
                 expect(page.locator("#signout")).to_be_visible()
                 expect(page.locator("#notice")).to_contain_text("Email verified successfully")
+                expect(page.locator("#account-status")).to_contain_text("synthetic@example.test")
+                expect(page.locator("#admin-nav")).to_be_hidden()
+                page.locator("#refresh").click()
+                expect(page.locator("#admin-nav")).to_be_hidden()
                 page.reload()
                 expect(page.locator("#signout")).to_be_visible()
                 page.locator("#question").fill("Book a meeting")

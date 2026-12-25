@@ -4,7 +4,7 @@ An identity comes from verified Google claims or an opaque server-issued browser
 session, never a browser-selected owner or tenant. Source acceptance is independent.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import UUID
 from gsme_rag.schedules.sync import enabled as muse_sync_enabled
 
@@ -12,6 +12,9 @@ from gsme_rag.schedules.sync import enabled as muse_sync_enabled
 @dataclass(frozen=True)
 class Principal:
     subject: str | None
+    # Display information from the verified provider, never authorization keys.
+    email: str | None = field(default=None, compare=False)
+    display_name: str | None = field(default=None, compare=False)
 
     @property
     def company_signed_in(self):

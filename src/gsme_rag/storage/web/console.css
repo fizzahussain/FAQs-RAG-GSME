@@ -22,6 +22,7 @@ label{display:block;font-size:13px;font-weight:600;margin:12px 0 6px}input,selec
 .tabs button{color:#d5e7ee}.tabs button:hover{background:#25576a}.tabs button[aria-selected=true],.tabs button[aria-selected=true]:hover{background:#e5f3f7;color:#0b5d70;box-shadow:none}
 .workspace-tools{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;max-width:330px}
 .workspace-tools button{margin:0;font-size:12px;min-height:38px}.workspace-tools .badge{font-size:10px}
+.account-banner{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:0 0 18px;padding:12px 16px;background:#eaf5f8;border:1px solid #cbdfe7;border-radius:10px;overflow-wrap:anywhere}.account-banner p{margin:2px 0 0;font-size:12px;color:var(--muted)}.account-banner button{flex:none;margin:0}
 .app-header{align-items:flex-start}.app-header>div:first-child{flex:1}
 body.navigation-collapsed .admin-shell{grid-template-columns:minmax(0,1fr)}
 body.navigation-collapsed .admin-sidebar{display:none}

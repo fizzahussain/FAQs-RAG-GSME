@@ -149,10 +149,12 @@ def create_admin_gateway_app(hostport=None, origin=None, backend_origin=None, se
             return HTMLResponse(content,headers=page_headers())
         if path in {"", "admin", "operator/admin"}:
             content=(operator_web/"index.html").read_text(encoding="utf-8")
+            if auth_mode == "supabase":
+                content=content.replace('<body ', '<body data-hosted-admin="true" ')
             content=content.replace('href="/','href="/operator/').replace('src="/','src="/operator/')
             content=content.replace('data-company-operations="http://127.0.0.1:8020/admin"','data-company-operations="/company"')
             content=content.replace("Local operator access only","Staff admin access").replace("Local administration","Administration")
-            content=content.replace("Enter your local operator token from .env.","Signed in with your company administrator account.")
+            content=content.replace("Enter your local operator token from .env.","Signed in with your administrator account.")
             content=content.replace('<div><label for="token">Operator token</label><input id="token" type="password" autocomplete="off"></div>',
                                     '<input id="token" type="hidden" value="">')
             content=content.replace('value="local-test"','value="'+html.escape(os.getenv("GSME_HOSTED_TENANT","company"),quote=True)+'"')
@@ -176,8 +178,12 @@ def create_admin_gateway_app(hostport=None, origin=None, backend_origin=None, se
             if backend_unavailable(account):
                 return backend_unavailable_response()
             if not account:
+                if path.startswith("operator/api/"):
+                    return JSONResponse({"detail":"Sign in again to use administrator tools."},status_code=401,headers=page_headers())
                 return RedirectResponse("/?signin=1", status_code=303)
             if account.get("role") != "admin":
+                if path.startswith("operator/api/"):
+                    return JSONResponse({"detail":"This account does not have Admin access. Switch accounts to continue."},status_code=403,headers=page_headers())
                 return access_denied()
         headers={k:v for k,v in request.headers.items() if k.lower() in REQUEST_HEADERS or k.lower()=="x-gsme-token"}
         if not target_path.startswith("/operator/"):

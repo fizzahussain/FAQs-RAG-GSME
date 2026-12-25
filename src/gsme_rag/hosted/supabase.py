@@ -94,7 +94,13 @@ class SupabaseAuth:
             subject = str(UUID(user["id"]))
         except (ValueError, KeyError, TypeError):
             raise InvalidIdentity("Invalid user identity") from None
-        return Principal("supabase:" + subject)
+        email = user.get("email")
+        metadata = user.get("user_metadata")
+        metadata = metadata if isinstance(metadata, dict) else {}
+        name = metadata.get("full_name") or metadata.get("name")
+        return Principal("supabase:" + subject,
+                         email[:254] if isinstance(email, str) else None,
+                         name[:120] if isinstance(name, str) else None)
 
     def recheck_subject(self, subject):
         """Check an existing app session against the current Supabase user record."""

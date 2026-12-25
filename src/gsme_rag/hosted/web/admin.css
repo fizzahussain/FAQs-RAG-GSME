@@ -21,5 +21,6 @@ input,select{border-color:#c7dce5}.calendar-event{background:#e4f2f7;border-colo
 .section-close{display:block;background:#fff;color:var(--accent);border:1px solid var(--line);font-size:13px;margin:14px 0 4px}
 .danger-button{background:#9a2e29;border-color:#9a2e29}.danger-button:hover{background:#7e211d}
 details{scroll-margin-top:85px}
+#operations-account{font-size:12px;color:var(--muted);max-width:240px;overflow-wrap:anywhere}
 :focus-visible{outline-color:#288ca0}
 @media(max-width:640px){.tabs{flex-wrap:nowrap;overflow-x:auto;overscroll-behavior:contain}.tabs a{white-space:nowrap;flex:none}.tabs .section-close{flex:none;margin:0}.section-heading{gap:12px;flex-wrap:wrap}}

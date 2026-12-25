@@ -2,6 +2,32 @@
 const consoleBase = new URL(".", document.currentScript.src).pathname.replace(/\/assets\/$/, "");
 const el = id => document.getElementById(id);
 const value = id => el(id).value.trim();
+async function refreshAdminAccount(){
+  if(document.body.dataset.hostedAdmin!=="true") return;
+  const response=await fetch("/api/auth/session",{credentials:"same-origin",cache:"no-store"});
+  if(!response.ok) throw new Error("Could not check your sign-in. Refresh before continuing.");
+  const account=await response.json();
+  if(!account.signed_in || account.role!=="admin"){
+    location.replace("/?signin=1");return;
+  }
+  const label=account.email||account.display_name||(account.subject ? "Account …"+account.subject.slice(-8) : "Administrator account");
+  el("admin-account-label").textContent=label+" · Admin";
+  el("admin-account").hidden=false;
+}
+el("admin-switch-account").onclick=async event=>{
+  const button=event.currentTarget;button.disabled=true;
+  try{
+    const response=await fetch("/api/auth/logout",{method:"POST",credentials:"same-origin",headers:{"X-GSME-Session":"1"}});
+    if(!response.ok) throw new Error("Sign-out did not finish. Please try again.");
+    location.replace("/?signin=1");
+  }catch(error){el("admin-account-label").textContent=error.message;button.disabled=false;}
+};
+const checkAdminAccount=()=>refreshAdminAccount().catch(error=>{
+  el("admin-account-label").textContent=error.message;el("admin-account").hidden=false;
+});
+checkAdminAccount();
+window.addEventListener("pageshow",event=>{if(event.persisted)checkAdminAccount();});
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)checkAdminAccount();});
 el("toggle-admin-navigation").onclick=()=>{
   const collapsed=document.body.classList.toggle("navigation-collapsed");
   el("toggle-admin-navigation").setAttribute("aria-expanded",String(!collapsed));

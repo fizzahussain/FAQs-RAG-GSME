@@ -98,6 +98,7 @@ body.sidebar-collapsed{grid-template-columns:minmax(0,1fr)}
 #messages .message.assistant>p{max-width:75ch}
 .chat-history-row:has([aria-current="true"]){border-left:3px solid var(--accent)}
 .cited-source>summary{font-weight:600;line-height:1.5}
+.chat-header .account-pill{max-width:min(270px,34vw);vertical-align:middle;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* Dialog headers and footers remain reachable while only the body scrolls. */
 dialog[open]:not(#sidebar){display:flex;flex-direction:column;padding:0;overflow:hidden;max-height:calc(100dvh - 32px);box-shadow:0 24px 80px #19394b24}
 dialog:not(#sidebar)>.viewer-heading{flex:none;margin:0;padding:16px 22px;border-bottom:1px solid var(--line);background:#fff;gap:16px}
