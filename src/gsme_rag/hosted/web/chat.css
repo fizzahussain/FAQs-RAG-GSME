@@ -89,6 +89,7 @@ body.sidebar-collapsed{grid-template-columns:minmax(0,1fr)}
 #meetings-notice.error,#company-signin-notice.error,#account-notice.error{background:#fff0ed;color:#922b24;border:1px solid #f0b4aa;border-radius:10px;padding:11px 13px}
 .booking-card[data-state="cancelled"],.booking-card[data-state="denied"],.booking-card[data-state="conflict"]{background:#fff0ed;border-color:#f0b4aa;color:#7d3029}
 #notice.error{background:#fff0ed;color:#922b24;border:1px solid #f0b4aa;border-radius:8px;padding:7px 11px;max-height:none}
+.meeting-feedback{background:#edf6f8;border:1px solid #c6dfe5;border-radius:10px;padding:12px 14px;margin:12px 0;line-height:1.65;white-space:pre-line;overflow-wrap:anywhere;scroll-margin:16px}.meeting-feedback.error{background:#fff0ed;color:#922b24;border-color:#f0b4aa}
 #notice.error details,#meetings-notice.error details,#company-signin-notice.error details{font-size:.77rem;margin-top:6px;color:#6d4c47}
 .booking-toast.warning{background:#9a2e29;color:white}
 .booking-toast.warning button{border-color:#f1b5ae}

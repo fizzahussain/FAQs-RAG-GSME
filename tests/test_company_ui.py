@@ -170,6 +170,8 @@ class CompanyBrowserTests(TestCase):
         role = "member"
         calendar_writes = []
         availability_denied = True
+        availability_busy = False
+        notifications_enabled = False
         calendar_resources = [{"id":resource_id, "name":"Test team", "timezone":"Asia/Karachi"}]
 
         def handler(route):
@@ -230,12 +232,12 @@ class CompanyBrowserTests(TestCase):
                 if route.request.method == "POST":
                     body = route.request.post_data_json
                     calendar_resources[:] = [{"id":resource_id,"name":body["name"],"timezone":body["timezone"]}]
-                data = {"enabled":True, "resources":calendar_resources}
+                data = {"enabled":True, "notifications_enabled":notifications_enabled, "resources":calendar_resources}
             elif path.endswith("/availability"):
                 if availability_denied:
                     availability_denied = False
                     return route.fulfill(status=403, content_type="application/json", body=json.dumps({"detail":"Permission check failed"}))
-                data = {"available":True}
+                data = {"available":not availability_busy}
             elif path == "/api/bookings":
                 data = {"bookings":list(proposal.values())}
             elif path.endswith("/events"):
@@ -349,14 +351,34 @@ class CompanyBrowserTests(TestCase):
                 page.locator("#meeting-end").fill((start+timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M"))
                 page.locator("#check-meeting").click()
                 expect(page.locator("#meetings-notice")).to_contain_text("Permission check failed")
+                expect(page.locator("#meeting-availability")).to_contain_text("Permission check failed")
+                expect(page.locator("#meeting-availability")).to_have_class("meeting-feedback error")
                 expect(page.locator("#signout")).to_be_visible()
                 expect(page.locator("#meeting-title")).to_have_value("Test meeting")
                 page.locator("#check-meeting").click()
                 expect(page.locator("#meetings-notice")).to_contain_text("Available now")
+                expect(page.locator("#meeting-availability")).to_contain_text("does not reserve")
+                expect(page.locator("#meeting-availability")).to_contain_text(page.evaluate("Intl.DateTimeFormat().resolvedOptions().timeZone"))
+                expect(page.locator("#booking-email-help")).to_contain_text("not available right now")
+                page.locator("#meeting-end").fill((start+timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M"))
+                expect(page.locator("#meeting-availability")).to_contain_text("Check availability again")
+                availability_busy = True
+                page.locator("#check-meeting").click()
+                expect(page.locator("#meeting-availability")).to_contain_text("busy")
+                expect(page.locator("#meeting-availability")).to_have_class("meeting-feedback error")
+                availability_busy = False
+                page.set_viewport_size({"width":390,"height":640})
+                page.locator("#check-meeting").click()
+                expect(page.locator("#meeting-availability")).to_contain_text("Available now")
+                expect(page.locator("#meeting-availability")).to_have_class("meeting-feedback")
+                expect(page.locator("#meeting-availability")).to_be_in_viewport()
+                page.set_viewport_size({"width":1280,"height":900})
                 page.locator("#meeting-form button[type=submit]").click()
                 expect(page.locator("#meeting-proposal")).to_be_hidden()
                 expect(page.locator("#my-bookings")).to_contain_text("Test meeting")
                 expect(page.locator("#booking-alert")).to_contain_text("Request submitted")
+                expect(page.locator("#meeting-receipt")).to_contain_text("not yet a confirmed meeting")
+                expect(page.locator("#meetings-dialog")).to_be_visible()
                 self.assertEqual(writes, [{"confirmed":True}])
                 expect(page.locator("#my-bookings")).to_contain_text("Awaiting staff approval")
                 page.reload()
@@ -401,8 +423,12 @@ class CompanyBrowserTests(TestCase):
                 expect(page.locator("#booking-alert")).to_be_hidden()
                 expect(page.locator("#booking-update-list")).to_be_empty()
                 expect(page.locator("#meeting-title")).to_have_value("")
+                expect(page.locator("#meeting-receipt")).to_be_hidden()
+                notifications_enabled = True
                 page.locator("#open-meetings").click()
                 expect(page.locator("#guest-booking-contact")).to_be_visible()
+                expect(page.locator("#booking-guest-help")).to_contain_text("No account needed")
+                expect(page.locator("#booking-email-help")).to_contain_text("emails are enabled")
                 page.locator("#booking-contact-name").fill("Guest visitor")
                 page.locator("#booking-contact-email").fill("visitor@example.test")
                 page.locator("#meeting-title").fill("Guest discussion")
@@ -411,6 +437,9 @@ class CompanyBrowserTests(TestCase):
                 page.locator("#meeting-form button[type=submit]").click()
                 expect(page.locator("#meeting-proposal")).to_be_hidden()
                 expect(page.locator("#messages")).to_contain_text("Request submitted: Guest discussion")
+                expect(page.locator("#meeting-receipt")).to_contain_text("Keep using this browser")
+                expect(page.locator("#meeting-receipt")).to_contain_text("Requested time:")
+                expect(page.locator("#meetings-dialog")).to_be_visible()
                 self.assertEqual(proposal[booking_id]["requester_email"],"visitor@example.test")
                 self.assertEqual(proposal[booking_id]["state"],"pending_approval")
                 self.assertEqual(calendar_writes,[booking_id])

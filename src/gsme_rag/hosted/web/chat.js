@@ -462,6 +462,7 @@ function clearPrivateState() {
   $("booking-alert").textContent=""; $("booking-alert").hidden=true; $("booking-update-list").replaceChildren();
   $("booking-updates").textContent="";
   $("meeting-resource").replaceChildren(); $("meeting-form").reset();
+  for (const id of ["meeting-availability", "meeting-receipt"]) { $(id).replaceChildren(); $(id).hidden = true; }
   $("account-dialog").close(); $("password-setup-form").reset(); $("password-signin-form").reset();
   $("company-signin-form").reset(); $("company-signup-form").reset(); $("password-recover-form").reset();
   $("company-signin-notice").textContent = "";
@@ -939,6 +940,8 @@ async function loadMeetings(quiet = false) {
   $("meeting-resource").replaceChildren(...resources.resources.map(r => new Option(`${r.name} (${r.timezone})`, r.id)));
   if (resources.resources.some(r => r.id === selectedResource)) $("meeting-resource").value = selectedResource;
   $("booking-identity-note").textContent = me.role === "guest" ? "Your requests are saved for this browser. Use the same browser to check their status." : "Showing requests made with your account. Guest requests stay in the browser session that created them.";
+  $("booking-guest-help").hidden = me.role !== "guest";
+  $("booking-email-help").textContent = resources.notifications_enabled ? "Booking-update emails are enabled. If an email does not arrive, check Your meeting requests here. Submitting a request is not a confirmed booking." : "Automatic booking emails are not available right now. Staff can still contact you directly. Return to Meetings in this browser to check approval and time changes.";
   $("meeting-timezone").textContent = `Your timezone: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`;
   $("meetings-notice").textContent = !resources.enabled ? "The operator still needs to connect Google Calendar." :
     !resources.resources.length ? (me.role === "admin" ? "Open the Admin portal to connect your booking calendar." : "Meeting requests are not available yet. A staff administrator needs to add the booking calendar.") :
@@ -956,6 +959,9 @@ async function loadMeetings(quiet = false) {
     const expired = b.state === "proposed" && new Date(b.expires_at) <= new Date();
     text.textContent = `${b.title} · ${new Date(b.starts_at).toLocaleString()} – ${new Date(b.ends_at).toLocaleString()} · ${expired ? "Draft expired: choose a new time" : bookingState(b.state)}`;
     row.append(text);
+    const timezone = document.createElement("small");
+    timezone.textContent = `Times shown in ${Intl.DateTimeFormat().resolvedOptions().timeZone}.`;
+    row.append(timezone);
     if (me.role !== "viewer" && b.state === "proposed" && !expired) {
       const retry = document.createElement("button"); retry.type = "button";
       retry.textContent = b.state === "creating" ? "Check / finish booking" : "Review proposal";
@@ -1038,21 +1044,47 @@ $("open-meetings").onclick = async () => {
   } catch (error) { $("meetings-notice").textContent = error.message; }
 };
 $("close-meetings").onclick = () => $("meetings-dialog").close();
+function meetingSelection() {
+  return JSON.stringify([$("meeting-resource").value, $("meeting-start").value, $("meeting-end").value]);
+}
+function meetingTimeSummary(booking) {
+  return `${new Date(booking.starts_at).toLocaleString()} to ${new Date(booking.ends_at).toLocaleString()} (${Intl.DateTimeFormat().resolvedOptions().timeZone})`;
+}
+function meetingFeedback(id, text, error = false) {
+  const target = $(id); target.textContent = text; target.hidden = false;
+  target.classList.toggle("error", error);
+}
+for (const id of ["meeting-resource", "meeting-start", "meeting-end"]) {
+  $(id).addEventListener("input", () => {
+    if (!$("meeting-availability").hidden) meetingFeedback("meeting-availability", "Time or calendar changed. Check availability again.");
+  });
+}
 $("check-meeting").onclick = async () => {
   const button=$("check-meeting");button.disabled=true;
-  $("meetings-notice").textContent="Checking Google Calendar availability...";
+  const epoch = sessionEpoch, selection = meetingSelection();
   try {
     for (const id of ["meeting-resource", "meeting-start", "meeting-end"]) if (!$(id).reportValidity()) return;
+    meetingFeedback("meeting-availability", "Checking Google Calendar availability...");
     const b = {resource_id:$("meeting-resource").value, starts_at:new Date($("meeting-start").value).toISOString(), ends_at:new Date($("meeting-end").value).toISOString()};
     const result = await companyJson(`calendar/resources/${b.resource_id}/availability`, {starts_at:b.starts_at, ends_at:b.ends_at});
+    if (epoch !== sessionEpoch || selection !== meetingSelection()) return;
     $("meetings-notice").textContent = result.available ? "Available now. Review your request to continue." : "This calendar is busy. Choose another time.";
     $("meetings-notice").classList.toggle("error",!result.available);
-  } catch (error) { renderUserError($("meetings-notice"),error); }
+    meetingFeedback("meeting-availability", `${result.available ? "Available now. Submit your request for staff approval. This check does not reserve the time." : "This calendar is busy. Choose another time and check again."}\n${meetingTimeSummary(b)}`, !result.available);
+    $("meeting-availability").scrollIntoView({block:"nearest"});
+  } catch (error) {
+    if (epoch !== sessionEpoch || selection !== meetingSelection()) return;
+    $("meeting-availability").hidden = false;
+    renderUserError($("meeting-availability"),error);
+    renderUserError($("meetings-notice"),error);
+    $("meeting-availability").scrollIntoView({block:"nearest"});
+  }
   finally { button.disabled=false; }
 };
 $("meeting-form").onsubmit = async event => {
   event.preventDefault(); const epoch = sessionEpoch;
   const button = event.submitter; button.disabled = true;
+  meetingFeedback("meeting-receipt", "Submitting your request...");
   try {
     const b = meetingBody(), signature = JSON.stringify(b);
     if (!meetingDraftKey || signature !== meetingDraftSignature) {
@@ -1066,8 +1098,13 @@ $("meeting-form").onsubmit = async event => {
     await loadMeetings();
     const text = `Request submitted: ${submitted.title}. We will notify you here when staff approve or deny it.`;
     $("meetings-notice").textContent = text; bookingToast(text); message("assistant",text);
+    meetingFeedback("meeting-receipt", `${text}\nRequested time: ${meetingTimeSummary(submitted)}\nThis is not yet a confirmed meeting. Staff can contact you at the email you supplied. Check Your meeting requests below for the current status.\n${$("booking-guest-help").hidden ? "" : "Keep using this browser. Clearing its cookies or using another device will not show these guest requests."}`);
+    $("meeting-receipt").scrollIntoView({block:"nearest", behavior:"smooth"});
 
-  } catch (error) { renderUserError($("meetings-notice"),error); }
+  } catch (error) {
+    if (epoch !== sessionEpoch) return;
+    renderUserError($("meeting-receipt"),error); renderUserError($("meetings-notice"),error);
+  }
   finally { button.disabled = false; }
 };
 $("confirm-meeting").onclick = () => confirmPendingMeeting().catch(error => renderUserError($("meetings-notice"),error));

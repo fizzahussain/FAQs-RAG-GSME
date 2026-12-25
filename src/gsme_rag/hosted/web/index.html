@@ -73,15 +73,17 @@
   <p class="booking-intro">Meet with the GSME team</p><p class="booking-help">Choose a time and submit your request. Availability is checked when you submit. Staff will review your request before the meeting is confirmed. Tapeout capacity is booked separately.</p>
   <p id="meetings-notice" role="status"></p><p id="booking-updates" class="booking-help" aria-live="polite">Approval updates appear here and in the notification above the chat.</p>
   <form id="meeting-form" hidden><p class="booking-step">Choose a time and submit your request</p>
-    <fieldset id="guest-booking-contact"><legend>Your contact details</legend><label>Name<input id="booking-contact-name" maxlength="120" autocomplete="name" required></label><label>Email<input id="booking-contact-email" type="email" maxlength="254" autocomplete="email" required></label><p>Staff can use this email to contact you. It is supplied by you, not verified here. Booking-update emails are sent only if the Muse notification sender is configured; check the status in this app too.</p></fieldset>
+    <fieldset id="guest-booking-contact"><legend>Your contact details</legend><label>Name<input id="booking-contact-name" maxlength="120" autocomplete="name" required></label><label>Email<input id="booking-contact-email" type="email" maxlength="254" autocomplete="email" required></label><p>Staff reviewing your request can see these contact details and contact you at this email. Enter an address you can access; this form does not verify it.</p><p id="booking-email-help"></p><p id="booking-guest-help" hidden>No account needed to request a meeting. Follow updates in this browser during your seven-day guest session. For account-based tracking, sign in before making your request. Guest requests are not moved to your account if you sign in later.</p></fieldset>
     <label>Calendar<select id="meeting-resource" required></select></label>
     <label>Meeting title<input id="meeting-title" maxlength="160" required placeholder="Tapeout planning discussion"></label>
     <label>What is this meeting about? (optional)<textarea id="meeting-request-note" maxlength="1200" rows="3" placeholder="Share a little context for the team."></textarea><small>Staff reviewing your request can see this note.</small></label>
     <label><input id="meeting-share-context" type="checkbox"> Share recent questions from this chat and my previous meeting requests with staff</label><small>Only your questions and meeting titles/notes are included, not document text or AI answers. Review the exact snapshot before submitting.</small>
     <label>Start (your local timezone)<input id="meeting-start" type="datetime-local" required></label>
     <label>End (your local timezone)<input id="meeting-end" type="datetime-local" required></label>
-    <p id="meeting-timezone"></p><button type="button" id="check-meeting">Check availability</button>
+    <p id="meeting-timezone"></p><button type="button" id="check-meeting" aria-describedby="meeting-availability">Check availability</button>
+    <div id="meeting-availability" class="meeting-feedback" role="status" aria-live="polite" hidden></div>
     <button type="submit">Submit meeting request</button>
+    <div id="meeting-receipt" class="meeting-feedback" role="status" aria-live="polite" hidden></div>
   </form>
   <div id="meeting-proposal" class="booking-review" hidden><p class="booking-step">2. Review and submit</p><p id="meeting-summary"></p><button id="confirm-meeting" type="button">Submit for staff approval</button></div>
   <div class="viewer-heading"><h3>Your meeting requests</h3><button id="refresh-meetings" type="button">Refresh status</button></div><p id="booking-identity-note" class="booking-help"></p><div id="my-bookings" aria-live="polite"></div><details><summary>Recent meeting updates</summary><ul id="booking-update-list"></ul></details>
